@@ -1,4 +1,4 @@
-import { normalizeAudioMarkers, type AudioMarker } from './audioMarkers.ts';
+import { getMarkerFalsettoScore, isAudioMarkerSpan, normalizeAudioMarkers, type AudioMarker } from './audioMarkers.ts';
 import { isRecordingGain, type RecordingGain } from './audioGain.ts';
 
 export interface AudioCut {
@@ -264,6 +264,34 @@ export const collectRecordingScores = (
     map.set(recording.songId, { score: scores[0], count: scores.length, scores });
   }
   return map;
+};
+
+export interface FalsettoRankingScore {
+  score: number;
+  recordingId: string;
+  recordingTitle: string;
+  start: number;
+  end: number;
+  topic?: string;
+}
+
+export const collectFalsettoScores = (recordings: SongRecording[]): Map<string, FalsettoRankingScore[]> => {
+  const scoresBySong = new Map<string, FalsettoRankingScore[]>();
+  for (const recording of recordings) {
+    for (const marker of recording.markers ?? []) {
+      const { time, end } = marker;
+      const score = getMarkerFalsettoScore(marker);
+      if (!isAudioMarkerSpan(marker) || score == null) continue;
+      const scores = scoresBySong.get(recording.songId) ?? [];
+      scores.push({
+        score, recordingId: recording.id, recordingTitle: recording.title, start: time, end: end!,
+        ...(marker.topic?.trim() ? { topic: marker.topic.trim() } : {}),
+      });
+      scoresBySong.set(recording.songId, scores);
+    }
+  }
+  for (const scores of scoresBySong.values()) scores.sort((left, right) => right.score - left.score || left.start - right.start);
+  return scoresBySong;
 };
 
 /* ------------------------------------------------------------------ */

@@ -951,17 +951,17 @@ function createHandler(store) {
         if (recordings[index]?.deletedAt) throw new Error('NOT_FOUND');
         const existingMarkers = recordings[index]?.markers;
         const gain = request.recording.gain ?? recordings[index]?.gain;
-        // Older clients omit topics even when they send the marker list.
-        const topicsByTime = new Map((existingMarkers ?? []).map(({ time, topic }) => [time, topic]));
-        // 同理：不认识片段评论的老客户端会把 end 丢了，这里按时间补回云端已有的终点。
-        const endsByTime = new Map((existingMarkers ?? []).map(({ time, end }) => [time, end]));
-        const markers = request.recording.markers?.map((marker) => {
-          const topic = topicsByTime.get(marker.time);
-          const end = endsByTime.get(marker.time);
+        // 旧客户端保存裁剪时可能省略评论字段。百分制优先，显式 null 可以清除评分。
+        const markersByTime = new Map((existingMarkers ?? []).map(marker => [marker.time, marker]));
+        const markers = request.recording.markers?.map(({ falsettoScore, falsettoScore100, ...marker }) => {
+          const previous = markersByTime.get(marker.time);
+          const score = falsettoScore100 === undefined ? previous?.falsettoScore100 : falsettoScore100;
+          const legacyScore = falsettoScore === undefined ? previous?.falsettoScore : falsettoScore;
           return {
             ...marker,
-            ...(marker.topic === undefined && topic !== undefined ? { topic } : {}),
-            ...(marker.end === undefined && end !== undefined ? { end } : {}),
+            ...(marker.topic === undefined && previous?.topic !== undefined ? { topic: previous.topic } : {}),
+            ...(marker.end === undefined && previous?.end !== undefined ? { end: previous.end } : {}),
+            ...(score !== undefined ? { falsettoScore100: score } : legacyScore === undefined ? {} : { falsettoScore: legacyScore }),
           };
         }) ?? existingMarkers;
         // 旧客户端每次保存裁剪也会送单个分数。有历史后以评分事件为准。

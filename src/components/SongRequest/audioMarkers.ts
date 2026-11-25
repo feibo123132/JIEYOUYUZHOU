@@ -17,12 +17,51 @@ export interface AudioMarker {
   time: number;
   /** 区间终点（秒）。缺省表示点标记。 */
   end?: number;
-  topic?: string;
+  /** null 表示用户清空了自动主题。 */
+  topic?: string | null;
+  /** 旧版 1–10 分制。 */
+  falsettoScore?: number | null;
+  /** 片段评论的假音指数（百分制）。null 表示明确移除评分。 */
+  falsettoScore100?: number | null;
   note: string;
   color: typeof AUDIO_MARKER_COLORS[number]['value'];
 }
 
 export const DEFAULT_AUDIO_MARKER_COLOR = AUDIO_MARKER_COLORS[0].value;
+export const FALSETTO_SCORE_MAX = 100;
+
+const FALSETTO_QUALITIES = [
+  { min: 90, label: '夯爆了', color: '#fdba74' },
+  { min: 80, label: '顶级', color: '#c4b5fd' },
+  { min: 70, label: '人上人', color: '#7dd3fc' },
+  { min: 60, label: '尚可', color: '#6ee7b7' },
+  { min: 40, label: '糟糕', color: '#fca5a5' },
+  { min: 0, label: '拉完了', color: '#ef4444' },
+] as const;
+
+export const isFalsettoScore = (score: unknown): score is number => (
+  typeof score === 'number' && Number.isInteger(score) && score >= 0 && score <= FALSETTO_SCORE_MAX
+);
+
+export const getFalsettoQuality = (score: unknown) => (
+  isFalsettoScore(score) ? FALSETTO_QUALITIES.find(({ min }) => score >= min) : undefined
+);
+
+const isLegacyFalsettoScore = (score: unknown): score is number => isFalsettoScore(score) && score >= 1 && score <= 10;
+
+export const getMarkerFalsettoScore = (marker?: AudioMarker): number | null | undefined => {
+  const score = marker?.falsettoScore100;
+  if (score === null || isFalsettoScore(score)) return score;
+  const legacy = marker?.falsettoScore;
+  return isLegacyFalsettoScore(legacy) ? legacy * 10 : legacy === null ? null : undefined;
+};
+
+export const audioMarkerColor = (marker: AudioMarker) => getFalsettoQuality(getMarkerFalsettoScore(marker))?.color ?? marker.color;
+
+export const getAudioMarkerTopic = (marker: AudioMarker): string => {
+  if (marker.topic === null) return '';
+  return marker.topic || getFalsettoQuality(getMarkerFalsettoScore(marker))?.label || '';
+};
 
 /** Snap by screen distance while retaining the marker's exact source time. */
 export const snapAudioMarkerTime = (
@@ -60,10 +99,15 @@ export const normalizeAudioMarkers = (entries: unknown, duration: number): Audio
     const rawEnd = details?.end;
     const end = typeof rawEnd === 'number' && Number.isFinite(rawEnd)
       && rawEnd - time >= MIN_AUDIO_MARKER_SPAN && rawEnd <= duration ? rawEnd : undefined;
+    const score100 = details?.falsettoScore100;
+    const legacyScore = details?.falsettoScore;
+    const score = score100 === null || isFalsettoScore(score100) ? { falsettoScore100: score100 }
+      : legacyScore === null || isLegacyFalsettoScore(legacyScore) ? { falsettoScore: legacyScore } : {};
     markers.set(time, {
       time,
       ...(end === undefined ? {} : { end }),
-      ...(typeof details?.topic === 'string' ? { topic: details.topic } : {}),
+      ...(details?.topic === null || typeof details?.topic === 'string' ? { topic: details.topic } : {}),
+      ...(end === undefined ? {} : score),
       note: typeof details?.note === 'string' ? details.note : '',
       color: AUDIO_MARKER_COLORS.find(option => option.value === details?.color)?.value ?? DEFAULT_AUDIO_MARKER_COLOR,
     });

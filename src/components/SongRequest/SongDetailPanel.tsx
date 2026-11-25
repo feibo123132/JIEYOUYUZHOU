@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays, ChevronDown, ChevronUp, Cloud, Disc3, FileText, Guitar, Headphones, MessageCircle, Mic, Music4, Save, Target, Trash2, Upload, Waves } from 'lucide-react';
-import SongRecordings, { type SongRecordingsHandle } from './SongRecordingPanel';
+import SongRecordings, { type RecordingTrimTarget, type SongRecordingsHandle } from './SongRecordingPanel';
 import VocalSeparationDialog, { type VocalRecordingSource } from './VocalSeparationDialog';
-import { isFeaturedSongManager } from './songRequest';
+import { isFeaturedSongManager, type RecordingBoard } from './songRequest';
 import type { Song } from './songCatalog';
 import { findSongRoadshowHistory, type RoadshowRecord } from './roadshow';
 import { QUIZ_LEVELS, type QuizLevel } from './songQuizLibrary';
@@ -59,7 +59,8 @@ interface SongDetailPanelProps {
   onOpenPrivateSpace: () => void;
   onOpenPracticeRanking: () => void;
   /** 从录音裁剪弹窗直达「录音榜」。 */
-  onOpenRecordingRanking: () => void;
+  onOpenRecordingRanking: (board: RecordingBoard, target: RecordingTrimTarget) => void;
+  initialRecordingTarget?: RecordingTrimTarget;
   roadshowSingState: CloudRoadshowSingState;
   roadshowSingCountsReady: boolean;
   onRoadshowRecorded: (state: CloudRoadshowSingState) => void;
@@ -111,7 +112,7 @@ const displayRoadshowDate = (value: string) => value.replace(/-/g, '/');
 const SongDetailPanel = ({
   song, records, roadshows = [], session, syncStatus = '', quizLevel, quizCounts,
   canManageQuiz, quizBusy = false, score = null, scoreBusy = false, scoreSyncStatus = '', onQuizLevelChange, onRecordsChange,
-  onScoreChange, onOpenPrivateSpace, onOpenPracticeRanking, onOpenRecordingRanking, roadshowSingState,
+  onScoreChange, onOpenPrivateSpace, onOpenPracticeRanking, onOpenRecordingRanking, initialRecordingTarget, roadshowSingState,
   roadshowSingCountsReady, onRoadshowRecorded,
 }: SongDetailPanelProps) => {
   const songRecords = useMemo(() => sortSongRecords(records.filter((record) => record.songId === song.id)), [records, song.id]);
@@ -119,7 +120,7 @@ const SongDetailPanel = ({
   const roadshowNotes = songRecords.filter((record): record is SongRoadshowRecord => record.kind === 'roadshow');
   const roadshowHistory = useMemo(() => findSongRoadshowHistory(roadshows, song), [roadshows, song]);
   const averageScore = bestMatchScore(practices);
-  const [journal, setActiveJournal] = useState<JournalKind>('practice');
+  const [journal, setActiveJournal] = useState<JournalKind>(initialRecordingTarget ? 'score' : 'practice');
   const isOwner = isFeaturedSongManager(session?.alias);
   const activeJournal = session ? (journal === 'roadshow' && !isOwner ? 'practice' : journal) : 'score';
   const [practiceAt, setPracticeAt] = useState(localDateTime);
@@ -152,6 +153,9 @@ const SongDetailPanel = ({
   const [isRecordingPlaying, setIsRecordingPlaying] = useState(false);
   const [recordingWaveform, setRecordingWaveform] = useState<RecordingWaveform | null>(null);
   const recordingsRef = useRef<SongRecordingsHandle>(null);
+  useEffect(() => {
+    if (initialRecordingTarget) void recordingsRef.current?.openTrimTarget(initialRecordingTarget);
+  }, [initialRecordingTarget]);
   const recordingFileRef = useRef<HTMLInputElement>(null);
   const scoreFileRef = useRef<HTMLInputElement>(null);
   const formRef = useRef<HTMLDivElement>(null);

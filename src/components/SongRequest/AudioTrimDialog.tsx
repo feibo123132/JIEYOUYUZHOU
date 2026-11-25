@@ -4,14 +4,15 @@ import {
   Undo2, Volume2, X, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import {
-  createSamplePeakReader, formatDuration, getAudioContext, measureSamplePeak, sampleHeadroomDb, type ReadSamplePeak,
+  createSamplePeakReader, formatDuration, formatMarkerTime as markerTimeLabel, getAudioContext, measureSamplePeak, sampleHeadroomDb, type ReadSamplePeak,
 } from './audioClipping';
 import {
   adjustGainRange, clampGainDb, dbToGain, DEFAULT_RECORDING_GAIN, MAX_GAIN_DB, MAX_GAIN_RANGES, MIN_GAIN_DB,
   resolveGainSegments, sameRecordingGain, scheduleAudioGain, type RecordingGain,
 } from './audioGain';
 import {
-  AUDIO_MARKER_COLORS, audioMarkerEnd, DEFAULT_AUDIO_MARKER_COLOR, isAudioMarkerSpan, MIN_AUDIO_MARKER_SPAN,
+  AUDIO_MARKER_COLORS, audioMarkerColor, audioMarkerEnd, DEFAULT_AUDIO_MARKER_COLOR, FALSETTO_SCORE_MAX,
+  getAudioMarkerTopic, getFalsettoQuality, getMarkerFalsettoScore, isAudioMarkerSpan, isFalsettoScore, MIN_AUDIO_MARKER_SPAN,
   normalizeAudioMarkers, snapAudioMarkerTime, type AudioMarker,
 } from './audioMarkers';
 import {
@@ -19,6 +20,13 @@ import {
   keptDuration, normalizeAudioCuts, resolveKeptSegments, type AudioCut,
 } from './songRecordings';
 import { getMatchQuality } from './songRecords';
+import type { RecordingBoard } from './songRequest';
+
+export interface AudioTrimPosition {
+  playhead: number;
+  view: { sourceStart: number; span: number } | null;
+  markerTime: number | null;
+}
 
 interface AudioTrimDialogProps {
   recordingTitle: string;
@@ -28,13 +36,14 @@ interface AudioTrimDialogProps {
   initialCuts?: AudioCut[];
   initialGain?: RecordingGain;
   initialMarkers: AudioMarker[];
+  initialMarkerTime?: number;
+  initialPosition?: AudioTrimPosition;
   noteStorageKey: string;
   /** 这段录音已评过的录音指数（70–100），没评过就不传。 */
   initialScore?: number;
   /** 确认保存时新增一笔评分，返回是否成功写入本机。 */
   onScoreChange?: (score: number) => boolean;
-  /** 点「录音榜」：先落库评分，再交给父级跳到录音榜（会卸载详情页，未保存的裁剪需要提醒）。 */
-  onOpenRecordingBoard?: () => void;
+  onOpenRecordingBoard?: (board: RecordingBoard, position: AudioTrimPosition) => void;
   minimized: boolean;
   onMinimize: () => void;
   saving?: boolean;
@@ -196,11 +205,6 @@ const RecordingScoreField = ({
   </div>
 );
 
-const markerTimeLabel = (time: number) => {
-  const milliseconds = Math.round(time * 1000);
-  return `${formatDuration(Math.floor(milliseconds / 1000))}.${String(milliseconds % 1000).padStart(3, '0')}`;
-};
-
 const boundaryLimits = (field: Boundary, range: Partial<AudioCut>, min: number, max: number) => (
   field === 'start'
     ? { min, max: Math.max(min, (range.end ?? max) - MIN_CLIP_SECONDS) }
@@ -310,7 +314,7 @@ const drawJoinedWaveform = (
 
 const AudioTrimDialog = ({
   recordingTitle, buffer, initialStart, initialEnd, initialCuts = [], initialGain = DEFAULT_RECORDING_GAIN,
-  initialMarkers, noteStorageKey, initialScore, onScoreChange, onOpenRecordingBoard, minimized, onMinimize,
+  initialMarkers, initialMarkerTime, initialPosition, noteStorageKey, initialScore, onScoreChange, onOpenRecordingBoard, minimized, onMinimize,
   saving = false, onCancel, onSave,
 }: AudioTrimDialogProps) => {
   const duration = buffer.duration;
@@ -325,6 +329,10 @@ const AudioTrimDialog = ({
     gesture: { key: '', at: 0 },
   }));
   const { cuts, gain } = history.entries[history.index];
+  const timeline = useMemo(() => buildWaveformTimeline(cuts, duration), [cuts, duration]);
+  const [markers, setMarkers] = useState(() => normalizeAudioMarkers(initialMarkers, duration));
+  const targetMarkerTime = initialPosition ? initialPosition.markerTime : initialMarkerTime;
+  const initialMarker = markers.find(marker => marker.time === targetMarkerTime);
   const canUndo = history.index > 0;
   const canRedo = history.index < history.entries.length - 1;
   const [mode, setMode] = useState<EditMode>('cut');
@@ -332,19 +340,28 @@ const AudioTrimDialog = ({
   overallDbRef.current = gain.overallDb;
   const [selectionDb, setSelectionDb] = useState(0);
   const [gainError, setGainError] = useState('');
-  const [cutDraft, setCutDraft] = useState<CutDraft | null>(null);
+  const [cutDraft, setCutDraft] = useState<CutDraft | null>(() => initialMarker?.end !== undefined
+    ? { start: initialMarker.time, end: initialMarker.end } : null);
   const [gainDraft, setGainDraft] = useState<CutDraft | null>(null);
   const intervalDraft = mode === 'gain' ? gainDraft : cutDraft;
   const setIntervalDraft = mode === 'gain' ? setGainDraft : setCutDraft;
   const [boundaryInput, setBoundaryInput] = useState<{ field: Boundary; text: string } | null>(null);
-  const [view, setView] = useState<{ sourceStart: number; span: number } | null>(null);
+  const [view, setView] = useState<AudioTrimPosition['view']>(() => {
+    if (initialPosition) return initialPosition.view;
+    if (!initialMarker) return null;
+    const from = timeline.toDisplay(initialMarker.time);
+    const to = timeline.toDisplay(audioMarkerEnd(initialMarker));
+    const span = Math.min(timeline.length, Math.max(12, (to - from) * 2.5));
+    if (span >= timeline.length) return null;
+    const left = clamp((from + to - span) / 2, 0, timeline.length - span);
+    return { sourceStart: timeline.toSource(left), span };
+  });
   const [playing, setPlaying] = useState(false);
   const meterChannels = Math.min(2, buffer.numberOfChannels);
   const [levels, setLevels] = useState(() => emptyLevels(meterChannels));
   // 播放指针：可点击/拖拽/键盘定位，试听从这里开始。
-  const [playhead, setPlayhead] = useState<number>(() => clamp(initialStart, 0, duration));
-  const [markers, setMarkers] = useState(() => normalizeAudioMarkers(initialMarkers, duration));
-  const [editingMarkerTime, setEditingMarkerTime] = useState<number | null>(null);
+  const [playhead, setPlayhead] = useState(() => clamp(initialPosition?.playhead ?? initialMarker?.time ?? initialStart, 0, duration));
+  const [editingMarkerTime, setEditingMarkerTime] = useState<number | null>(() => initialMarker?.time ?? null);
   // 拖动标记旗标：草稿只活在本地，松手才写回 markers（时间就是身份，拖一次就换 key 会导致指针捕获丢失）。
   // 区间评论有两头，edge 记住这次拖的是起点还是终点。
   const [markerDrag, setMarkerDrag] = useState<{
@@ -352,6 +369,8 @@ const AudioTrimDialog = ({
   } | null>(null);
   const markerDragOriginX = useRef(0);
   const editingMarker = markers.find(marker => marker.time === editingMarkerTime);
+  const editingFalsettoScore = getMarkerFalsettoScore(editingMarker);
+  const editingFalsettoQuality = getFalsettoQuality(editingFalsettoScore);
   // 编辑器里显示的区间：拖动中跟着草稿走，否则用落库的值。
   const editingDrag = markerDrag && editingMarker && markerDrag.time === editingMarker.time ? markerDrag : null;
   const editingIsSpan = Boolean(editingMarker && isAudioMarkerSpan(editingMarker));
@@ -363,16 +382,20 @@ const AudioTrimDialog = ({
   const [saved, setSaved] = useState({ start, end, cuts, gain, markers, confirmed: false });
   const [scoreDraft, setScoreDraft] = useState(() => (isRecordingScore(initialScore) ? String(initialScore) : ''));
   const [scoreStatus, setScoreStatus] = useState<'idle' | 'editing' | 'saved' | 'pending'>('idle');
+  const scoreNeedsSaveRef = useRef(false);
   const parsedScore = parseRecordingScoreInput(scoreDraft);
   const scoreQuality = getMatchQuality(parsedScore ?? NaN);
   const hasUnsavedScore = scoreStatus === 'editing' && parsedScore !== null;
   const changeScore = (draft: string) => {
+    scoreNeedsSaveRef.current = true;
     setScoreDraft(draft);
     setScoreStatus('editing');
   };
   const saveScore = () => {
-    if (!hasUnsavedScore || !onScoreChange) return;
+    // 快捷键可在界面更新前再次触发。同一份评分草稿只提交一次。
+    if (!scoreNeedsSaveRef.current || !hasUnsavedScore || !onScoreChange) return;
     const savedLocally = onScoreChange(parsedScore);
+    scoreNeedsSaveRef.current = false;
     setScoreDraft(String(parsedScore));
     setScoreStatus(savedLocally ? 'saved' : 'pending');
   };
@@ -380,8 +403,8 @@ const AudioTrimDialog = ({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const markerEditorRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    markerEditorRef.current?.focus();
-  }, [editingMarkerTime]);
+    markerEditorRef.current?.focus({ preventScroll: editingMarkerTime === targetMarkerTime });
+  }, [editingMarkerTime, targetMarkerTime]);
   const overviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overviewGrabOffset = useRef<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -406,7 +429,6 @@ const AudioTrimDialog = ({
   const tapRef = useRef<{ time: number; moved: boolean; canRelocate: boolean } | null>(null);
   const cutPanRef = useRef<{ direction: -1 | 1; frame: number } | null>(null);
 
-  const timeline = useMemo(() => buildWaveformTimeline(cuts, duration), [cuts, duration]);
   const viewSpan = Math.min(view?.span ?? timeline.length, timeline.length);
   const maxViewStart = timeline.length - viewSpan;
   const viewStart = view ? clamp(timeline.toDisplay(view.sourceStart), 0, maxViewStart) : 0;
@@ -987,7 +1009,7 @@ const AudioTrimDialog = ({
     setEditingMarkerTime(time);
   };
 
-  const updateMarker = (time: number, patch: Partial<Pick<AudioMarker, 'topic' | 'note' | 'color'>>) => {
+  const updateMarker = (time: number, patch: Partial<Pick<AudioMarker, 'topic' | 'note' | 'color' | 'falsettoScore100'>>) => {
     setMarkers(current => current.map(marker => marker.time === time ? { ...marker, ...patch } : marker));
   };
 
@@ -1063,7 +1085,8 @@ const AudioTrimDialog = ({
     || markers.some((marker, index) => {
       const previous = saved.markers[index];
       return marker.time !== previous.time || (marker.end ?? -1) !== (previous.end ?? -1)
-        || marker.topic !== previous.topic || marker.note !== previous.note || marker.color !== previous.color;
+        || marker.topic !== previous.topic || marker.note !== previous.note || marker.color !== previous.color
+        || getMarkerFalsettoScore(marker) !== getMarkerFalsettoScore(previous);
     });
 
   const save = () => {
@@ -1073,7 +1096,7 @@ const AudioTrimDialog = ({
     if (!onSave({
       start, end, cuts: visibleCuts,
       gain: sameRecordingGain(gain, saved.gain) ? undefined : gain,
-      markers: markersChanged ? markers : undefined,
+      markers: markersChanged ? normalizeAudioMarkers(markers, duration) : undefined,
     })) {
       setSaveError('裁剪无法保存到本机，请重试。');
       return;
@@ -1096,6 +1119,9 @@ const AudioTrimDialog = ({
       cut.start !== saved.cuts[index].start || cut.end !== saved.cuts[index].end
     ));
   }, [cuts, end, gain, saved, start]);
+  const hasUnsavedTrim = dirty || markersChanged;
+  const unsavedChanges = [hasUnsavedTrim ? '裁剪' : '', hasUnsavedScore ? '评分' : ''].filter(Boolean).join('和');
+  const showSavedTrim = !saveError && saved.confirmed && !hasUnsavedTrim;
 
   const applySelectionGain = (adjustment: number | 'reset') => {
     if (!selection || !canApplyGain) return;
@@ -1124,15 +1150,16 @@ const AudioTrimDialog = ({
   };
 
   const requestClose = useCallback(() => {
-    if ((dirty || markersChanged || hasUnsavedScore) && !window.confirm('这次编辑还没保存，确定放弃吗？')) return;
+    if (unsavedChanges && !window.confirm(`还有未保存的${unsavedChanges}，确定放弃并关闭吗？`)) return;
     onCancel();
-  }, [dirty, hasUnsavedScore, markersChanged, onCancel]);
+  }, [onCancel, unsavedChanges]);
 
   // 跳到录音榜会卸载详情页，先确认要放弃未保存的内容。
-  const openRecordingBoard = useCallback(() => {
-    if ((dirty || markersChanged || hasUnsavedScore) && !window.confirm('去录音榜会关闭编辑器，未保存的改动会丢失。继续吗？')) return;
-    onOpenRecordingBoard?.();
-  }, [dirty, hasUnsavedScore, markersChanged, onOpenRecordingBoard]);
+  const openRecordingBoard = useCallback((board: RecordingBoard) => {
+    const label = board === 'falsetto' ? '假音榜' : '录音榜';
+    if (unsavedChanges && !window.confirm(`还有未保存的${unsavedChanges}，确定放弃并前往${label}吗？`)) return;
+    onOpenRecordingBoard?.(board, { playhead, view, markerTime: editingMarkerTime });
+  }, [editingMarkerTime, onOpenRecordingBoard, playhead, unsavedChanges, view]);
 
   const updateCut = useCallback((replacement?: AudioCut) => {
     commitEdit('cut', (base) => {
@@ -1153,9 +1180,12 @@ const AudioTrimDialog = ({
     if (canApplyCut && selection) updateCut(selection);
   }, [canApplyCut, selection, updateCut]);
 
-  // Ctrl+S 存盘不挑焦点：正在留言框里打字也该能直接保存。
+  // Ctrl+S 一次保存裁剪和评分，焦点留在输入框里也能触发。
   const saveRef = useRef<() => void>(() => {});
-  saveRef.current = save;
+  saveRef.current = () => {
+    save();
+    saveScore();
+  };
 
   // 键盘控制播放指针：←/→ 微调，Shift ±1s、Alt ±0.01s；空格播放/暂停；Home/End 到首尾。
   useEffect(() => {
@@ -1251,7 +1281,7 @@ const AudioTrimDialog = ({
       onCancel={(event) => { event.preventDefault(); requestClose(); }}
     >
       <div className="flex h-full min-h-0 flex-col">
-        <header className="flex shrink-0 items-start justify-between gap-4 border-b border-white/8 px-4 py-3 sm:px-6 sm:py-4">
+        <header className="flex shrink-0 flex-col-reverse gap-2 border-b border-white/8 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 sm:px-6 sm:py-4">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 text-xs font-bold tracking-[0.18em] text-orange-200/70">
               <Scissors className="h-3.5 w-3.5" />AUDIO TRIM
@@ -1262,8 +1292,8 @@ const AudioTrimDialog = ({
                 canSave={hasUnsavedScore && Boolean(onScoreChange)} saveLabel={scoreStatus === 'saved' ? '已保存' : scoreStatus === 'pending' ? '待同步' : '保存评分'} />
               {onOpenRecordingBoard && (
                 <button
-                  type="button" onClick={openRecordingBoard}
-                  aria-label="打开录音榜" title="打开录音榜看排名（未保存的裁剪会先提醒）"
+                  type="button" onClick={() => openRecordingBoard('recording')}
+                  aria-label="打开录音榜" title="打开录音榜看排名"
                   className="mt-0.5 inline-flex shrink-0 items-center rounded-full border border-orange-200/25 bg-orange-300/10 px-3 py-1.5 text-xs font-bold text-orange-100 transition hover:bg-orange-300/20"
                 >
                   录音榜
@@ -1274,7 +1304,9 @@ const AudioTrimDialog = ({
               </div>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2 self-end sm:self-start">
+            {onOpenRecordingBoard && <button type="button" onClick={() => openRecordingBoard('falsetto')}
+              className="inline-flex h-9 shrink-0 items-center rounded-full border border-violet-200/25 bg-violet-300/10 px-3 text-xs font-bold text-violet-100 hover:bg-violet-300/20">假音榜</button>}
             <button type="button" onClick={onMinimize} className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/10 px-3 text-xs font-bold text-orange-100 hover:bg-orange-300/10">
               <Minus aria-hidden="true" className="h-4 w-4" />退到后台
             </button>
@@ -1371,13 +1403,13 @@ const AudioTrimDialog = ({
               {viewMarkers.map((marker) => {
                 const from = timeline.toDisplay(marker.time) / Math.max(1, timeline.length) * 100;
                 if (!isAudioMarkerSpan(marker)) {
-                  return <span key={marker.time} aria-hidden="true" className="pointer-events-none absolute inset-y-0 w-px opacity-75" style={{ left: `${from}%`, backgroundColor: marker.color }} />;
+                  return <span key={marker.time} aria-hidden="true" className="pointer-events-none absolute inset-y-0 w-px opacity-75" style={{ left: `${from}%`, backgroundColor: audioMarkerColor(marker) }} />;
                 }
                 const to = timeline.toDisplay(marker.end!) / Math.max(1, timeline.length) * 100;
                 return (
                   <span
                     key={marker.time} aria-hidden="true" className="pointer-events-none absolute inset-y-0 opacity-45"
-                    style={{ left: `${Math.min(from, to)}%`, width: `${Math.max(0.2, Math.abs(to - from))}%`, backgroundColor: marker.color }}
+                    style={{ left: `${Math.min(from, to)}%`, width: `${Math.max(0.2, Math.abs(to - from))}%`, backgroundColor: audioMarkerColor(marker) }}
                   />
                 );
               })}
@@ -1404,7 +1436,9 @@ const AudioTrimDialog = ({
           >
             <canvas ref={canvasRef} className="absolute inset-0 block h-full w-full cursor-crosshair rounded-[inherit]" />
             {viewSpan > 0 && viewMarkers.map((marker) => {
-              const { time, color, topic, note } = marker;
+              const { time, note } = marker;
+              const topic = getAudioMarkerTopic(marker).trim();
+              const color = audioMarkerColor(marker);
               const span = isAudioMarkerSpan(marker);
               // 拖动期间用草稿时间画，松手才落到 markers 上：key 保持原时间不变，指针捕获才不会断。
               const dragging = markerDrag?.time === time;
@@ -1422,7 +1456,7 @@ const AudioTrimDialog = ({
               const endLabel = markerTimeLabel(endShown);
               const percent = xAtTime(startShown, 100);
               const endPercent = xAtTime(endShown, 100);
-              const preview = topic?.trim() || note.trim();
+              const preview = topic || note.trim();
 
               if (span) {
                 const left = clamp(Math.min(percent, endPercent), 0, 100);
@@ -1490,7 +1524,7 @@ const AudioTrimDialog = ({
                     aria-label={`移动或编辑标记 ${label}`}
                     aria-expanded={editingMarkerTime === time}
                     aria-controls="audio-marker-editor"
-                    title={[topic?.trim(), note.trim(), '按住左右拖动可微调位置'].filter(Boolean).join('\n')}
+                    title={[topic, note.trim(), '按住左右拖动可微调位置'].filter(Boolean).join('\n')}
                     onPointerDown={startMarkerDrag(time, 'start', time)}
                     onPointerMove={moveMarkerDrag}
                     onPointerUp={finishMarkerDrag}
@@ -1671,7 +1705,7 @@ const AudioTrimDialog = ({
             <span className="inline-flex items-center gap-1"><kbd className="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-white/50">Delete</kbd>删除选中段</span>
             <span className="inline-flex items-center gap-1"><kbd className="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-white/50">Ctrl+Z</kbd>撤回（删段 / 两个增益）</span>
             <span className="inline-flex items-center gap-1"><kbd className="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-white/50">Ctrl+Y / Ctrl+Shift+Z</kbd>重做</span>
-            <span className="inline-flex items-center gap-1"><kbd className="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-white/50">Ctrl+S</kbd>保存裁剪</span>
+            <span className="inline-flex items-center gap-1"><kbd className="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-white/50">Ctrl+S</kbd>保存裁剪和评分</span>
             <span className="inline-flex items-center gap-1"><kbd className="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-white/50">Home / End</kbd>首尾</span>
             <span className="inline-flex items-center gap-1 text-sky-200/45">拖动蓝色旗标可左右微调标记位置；框选后点「评论选区」可给这段写备注</span>
           </div>
@@ -1679,7 +1713,10 @@ const AudioTrimDialog = ({
           {markers.length > 0 && (
             <ul aria-label="音频标记" className="mt-2 flex max-h-24 flex-wrap gap-1.5 overflow-y-auto overscroll-contain">
               {markers.map((marker) => {
-                const { time, topic, note, color } = marker;
+                const { time, topic, note } = marker;
+                const color = audioMarkerColor(marker);
+                const falsettoScore = getMarkerFalsettoScore(marker);
+                const falsettoQuality = getFalsettoQuality(falsettoScore);
                 const span = isAudioMarkerSpan(marker);
                 // 区间标记在列表里带终点，一眼能分清「点标记」和「片段评论」。
                 const label = span ? `${markerTimeLabel(time)}–${markerTimeLabel(marker.end!)}` : markerTimeLabel(time);
@@ -1691,15 +1728,18 @@ const AudioTrimDialog = ({
                     </button>
                     <button
                       type="button"
-                      aria-label={`编辑${span ? '片段评论' : '标记'} ${label}的主题、备注和颜色`}
+                      aria-label={`编辑${span ? '片段评论' : '标记'} ${label}`}
                       aria-expanded={editingMarkerTime === time}
                       aria-controls="audio-marker-editor"
-                      title={[topic?.trim(), note.trim()].filter(Boolean).join('\n') || '编辑主题、备注和颜色'}
+                      title={[getAudioMarkerTopic(marker).trim(), note.trim()].filter(Boolean).join('\n') || '编辑主题、备注和颜色'}
                       onClick={() => setEditingMarkerTime(time)}
                       className="inline-flex min-h-8 min-w-8 items-center justify-center gap-1.5 border-l border-white/10 px-1.5 text-[11px] text-white/75 hover:bg-white/10 aria-expanded:bg-white/10"
                     >
                       <Pencil aria-hidden="true" className="h-3 w-3 shrink-0" />
                       {preview && <span className="max-w-[7rem] truncate">{preview}</span>}
+                      {falsettoQuality && <span className="whitespace-nowrap font-semibold" style={{ color }}>
+                        {falsettoScore}/{FALSETTO_SCORE_MAX} {falsettoQuality.label}
+                      </span>}
                     </button>
                     {(['start', 'end'] as const).map(field => {
                       const { min, max } = getBoundaryLimits(field);
@@ -1736,10 +1776,10 @@ const AudioTrimDialog = ({
               ref={markerEditorRef}
               tabIndex={-1}
               className="mt-3 grid max-w-xl gap-3 rounded-xl border border-white/12 border-l-2 bg-[#15151d] p-3 outline-none sm:p-4"
-              style={{ borderLeftColor: editingMarker.color }}
+              style={{ borderLeftColor: audioMarkerColor(editingMarker) }}
             >
               <div className="flex items-center justify-between gap-3">
-                <div className="inline-flex items-center gap-2 text-sm font-bold" style={{ color: editingMarker.color }}>
+                <div className="inline-flex items-center gap-2 text-sm font-bold" style={{ color: audioMarkerColor(editingMarker) }}>
                   {editingIsSpan ? <ArrowLeftRight aria-hidden="true" className="h-4 w-4" /> : <Flag aria-hidden="true" className="h-4 w-4" />}
                   <span className="font-mono tabular-nums">
                     {editingIsSpan
@@ -1766,8 +1806,8 @@ const AudioTrimDialog = ({
                 主题
                 <input
                   type="text"
-                  value={editingMarker.topic ?? ''}
-                  onChange={event => updateMarker(editingMarker.time, { topic: event.currentTarget.value })}
+                  value={getAudioMarkerTopic(editingMarker)}
+                  onChange={event => updateMarker(editingMarker.time, { topic: event.currentTarget.value || (editingIsSpan ? null : '') })}
                   className="min-w-0 rounded-lg border border-white/10 bg-black/35 px-3 py-2 text-sm text-white outline-none focus:border-sky-300/55"
                 />
               </label>
@@ -1780,7 +1820,30 @@ const AudioTrimDialog = ({
                   className="min-w-0 resize-y rounded-lg border border-white/10 bg-black/35 px-3 py-2 text-sm leading-6 text-white outline-none focus:border-sky-300/55"
                 />
               </label>
-              <fieldset className="min-w-0">
+              {editingIsSpan && (
+                <div className="flex flex-wrap items-end gap-3">
+                  <label className="grid gap-1.5 text-xs font-semibold text-white/75">
+                    假音指数
+                    <span className="inline-flex h-9 items-center gap-2 rounded-lg border border-white/10 bg-[#101016] px-3 text-sm focus-within:border-violet-300/55">
+                      <input type="number" inputMode="numeric" min={0} max={FALSETTO_SCORE_MAX} step={1}
+                        aria-label="假音指数" placeholder="未评分" value={editingFalsettoScore ?? ''}
+                        onChange={event => {
+                          const input = event.currentTarget;
+                          const score = input.valueAsNumber;
+                          if (isFalsettoScore(score)) updateMarker(editingMarker.time, { falsettoScore100: score });
+                          else if (input.value === '' && !input.validity.badInput) updateMarker(editingMarker.time, { falsettoScore100: null });
+                        }}
+                        className="w-16 bg-transparent text-white outline-none placeholder:text-white/40" />
+                      <span aria-hidden="true" className="text-white/55">/ {FALSETTO_SCORE_MAX}</span>
+                    </span>
+                  </label>
+                  {editingFalsettoQuality && <span role="status" className="inline-flex h-9 items-center gap-2 rounded-lg border border-current px-3 text-xs font-bold"
+                    style={{ color: editingFalsettoQuality.color }}>
+                    <span className="h-2 w-2 rounded-full bg-current" aria-hidden="true" />{editingFalsettoQuality.label}
+                  </span>}
+                </div>
+              )}
+              {!editingFalsettoQuality && <fieldset className="min-w-0">
                 <legend className="mb-1.5 text-xs font-semibold text-white/75">标记颜色</legend>
                 <div className="flex flex-wrap gap-1.5">
                   {AUDIO_MARKER_COLORS.map(({ label, value }) => (
@@ -1800,7 +1863,7 @@ const AudioTrimDialog = ({
                     </button>
                   ))}
                 </div>
-              </fieldset>
+              </fieldset>}
             </div>
           )}
 
@@ -1851,13 +1914,16 @@ const AudioTrimDialog = ({
             {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
             {playing ? '停止试听' : '试听（从指针开始）'}
           </button>
-          {saveError && <p role="alert" className="text-xs text-rose-200">{saveError}</p>}
-          {!saveError && saved.confirmed && !dirty && !markersChanged && (
-            <p role="status" className="text-xs text-emerald-300">裁剪已保存到本机</p>
+          {(saveError || showSavedTrim || hasUnsavedScore) && (
+            <div className="space-y-1 text-xs">
+              {saveError && <p role="alert" className="text-rose-200">{saveError}</p>}
+              {showSavedTrim && <p role="status" className="text-emerald-300">裁剪已保存到本机</p>}
+              {hasUnsavedScore && <p role="status" className="text-amber-200/85">评分待保存，按 Ctrl+S 或点「保存评分」</p>}
+            </div>
           )}
           <div className="flex items-center gap-2">
             <span className="hidden items-center gap-1 text-[10px] text-white/30 sm:flex">
-              <kbd className="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono">Ctrl+S</kbd>保存
+              <kbd className="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono">Ctrl+S</kbd>保存裁剪和评分
             </span>
             <button type="button" onClick={requestClose} className="h-11 rounded-full border border-white/12 px-5 text-sm font-bold text-white/65 transition hover:border-white/25 hover:text-white">取消</button>
             <button
@@ -1865,7 +1931,7 @@ const AudioTrimDialog = ({
               disabled={saving || !canSave}
               onClick={save}
               aria-keyshortcuts="Control+S"
-              title={canSave ? '保存裁剪（Ctrl+S）' : '保留的片段太短了'}
+              title={canSave ? '保存裁剪' : '保留的片段太短了'}
               className="inline-flex h-11 items-center gap-2 rounded-full bg-orange-400 px-6 text-sm font-black text-black transition hover:bg-orange-300 disabled:opacity-40"
             >
               <Scissors className="h-4 w-4" />{saving ? '保存中…' : '保存裁剪'}

@@ -1,8 +1,42 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  audioMarkerEnd, isAudioMarkerSpan, loadLegacyAudioMarkers, parseAudioMarkers, snapAudioMarkerTime,
+  audioMarkerColor, audioMarkerEnd, getAudioMarkerTopic, getFalsettoQuality, getMarkerFalsettoScore, isAudioMarkerSpan, loadLegacyAudioMarkers, parseAudioMarkers, snapAudioMarkerTime,
 } from '../src/components/SongRequest/audioMarkers.ts';
+
+test('片段假音指数的六档边界和标记颜色', () => {
+  const grades = [
+    [0, 39, '拉完了', '#ef4444'], [40, 59, '糟糕', '#fca5a5'], [60, 69, '尚可', '#6ee7b7'],
+    [70, 79, '人上人', '#7dd3fc'], [80, 89, '顶级', '#c4b5fd'], [90, 100, '夯爆了', '#fdba74'],
+  ] as const;
+  for (const [min, max, label, color] of grades) {
+    for (const score of [min, max]) {
+      const quality = getFalsettoQuality(score);
+      assert.equal(quality?.label, label);
+      assert.equal(quality?.color, color);
+      const [marker] = parseAudioMarkers(JSON.stringify([{ time: 1, end: 2, color: '#fcd34d', falsettoScore100: score }]), 4);
+      assert.equal(getMarkerFalsettoScore(marker), score);
+      assert.equal(audioMarkerColor(marker), color);
+    }
+  }
+  for (const invalid of [-1, 101, 39.5, '40', null]) assert.equal(getFalsettoQuality(invalid), undefined);
+});
+
+test('旧版假音评分按比例读取，百分制零分和清除评分优先于旧值', () => {
+  const [point, cleared, invalid, legacy, zero] = parseAudioMarkers(JSON.stringify([
+    { time: 0, falsettoScore100: 10 }, { time: 1, end: 2, falsettoScore: 7, falsettoScore100: null, color: '#fcd34d' },
+    { time: 3, end: 4, falsettoScore100: 10.5 }, { time: 4, end: 5, falsettoScore: 7 },
+    { time: 5, end: 6, falsettoScore: 7, falsettoScore100: 0 },
+  ]), 7);
+  assert.equal(getMarkerFalsettoScore(point), undefined);
+  assert.equal(getMarkerFalsettoScore(cleared), null);
+  assert.equal(audioMarkerColor(cleared), '#fcd34d');
+  assert.equal(getMarkerFalsettoScore(invalid), undefined);
+  assert.equal(getMarkerFalsettoScore(legacy), 70);
+  assert.equal(getMarkerFalsettoScore(zero), 0);
+  assert.equal(zero.falsettoScore, undefined);
+  assert.equal(getMarkerFalsettoScore(parseAudioMarkers(JSON.stringify([zero]), 7)[0]), 0);
+});
 
 test('reads legacy timestamp markers and round-trips a marker note and color', () => {
   const markers = parseAudioMarkers('[21, 7, 7]', 30);
@@ -10,6 +44,15 @@ test('reads legacy timestamp markers and round-trips a marker note and color', (
 
   const edited = [{ ...markers[0], topic: '副歌入口', note: '这句进得太急了\n下次多留半拍', color: '#fda4af' }, markers[1]];
   assert.deepEqual(parseAudioMarkers(JSON.stringify(edited), 30), edited);
+});
+
+test('空白主题跟随假音品质，手填或清空的主题在重载后保留', () => {
+  const [marker] = parseAudioMarkers('[{"time":1,"end":2,"topic":"","falsettoScore":7}]', 4);
+  assert.equal(getAudioMarkerTopic(marker), '人上人');
+  assert.equal(getAudioMarkerTopic({ ...marker, falsettoScore100: 90 }), '夯爆了');
+  assert.equal(getAudioMarkerTopic({ ...marker, falsettoScore100: null }), '');
+  const saved = [{ ...marker, topic: null, falsettoScore100: 93 }, { ...marker, time: 2, end: 3, topic: '副歌' }];
+  assert.deepEqual(parseAudioMarkers(JSON.stringify(saved), 4).map(getAudioMarkerTopic), ['', '副歌']);
 });
 
 test('snaps to the nearest marker within eight screen pixels and preserves its exact source time', () => {

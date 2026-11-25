@@ -27,8 +27,12 @@ import {
 } from './songRequestCloud';
 import RoadshowPanel, { type RoadshowEditorTab } from './RoadshowPanel';
 import SongDetailPanel from './SongDetailPanel';
+import type { RecordingTrimTarget } from './SongRecordingPanel';
+import { formatMarkerTime } from './audioClipping';
+import { FALSETTO_SCORE_MAX, getFalsettoQuality } from './audioMarkers';
 import {
-  collectRecordingScores, isRecordingScore, loadRecordingCache, mergeSongRecordings, parseSongRecordings, type SongRecording,
+  collectFalsettoScores, collectRecordingScores, isRecordingScore, loadRecordingCache, mergeSongRecordings, parseSongRecordings,
+  type FalsettoRankingScore, type SongRecording,
 } from './songRecordings';
 import SongRequestEntryDialog from './SongRequestEntryDialog';
 import ListeningGamePage from './ListeningGamePage';
@@ -80,6 +84,17 @@ type ArtistLanguageFilter = 'chinese' | 'foreign' | 'single';
 type SongDisplayMode = 'random' | 'full';
 type ArtistDropPlacement = 'before' | 'after';
 
+interface RecordingRankingReturn {
+  song: Song;
+  target: RecordingTrimTarget;
+  section: SectionId | null;
+  artist: string | null;
+  rankingView: RankingView;
+  rankingBoard: PracticeBoard;
+  rankingArtist: string | null;
+  scrollY: number | null;
+}
+
 const createInitialSongBarragePreferences = () => ({
   ...createInitialBarragePreferences(),
   fill: true,
@@ -116,6 +131,7 @@ type PersonalRankingRow = {
   recordingCount?: number;
   /** 这首歌每段已评录音的分（降序），榜上只显示最高分，其余用作悬停明细。 */
   recordingScores?: number[];
+  falsettoScores?: FalsettoRankingScore[];
 } & { originalRank: number };
 
 /** 排序前的行（还没拿到名次）；catalogIndex 只用来在分数相同时保持歌单顺序。 */
@@ -280,6 +296,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
   );
   // 录音榜的数据源：每首歌取所有录音里最高的录音指数，并记住已评过几段（各段分数留作悬停明细）。
   const recordingScoresBySong = useMemo(() => collectRecordingScores(recordingLibrary), [recordingLibrary]);
+  const falsettoScoresBySong = useMemo(() => collectFalsettoScores(recordingLibrary), [recordingLibrary]);
   // 每首歌一共录了几段（没评分的那段也算），录音榜里显示「录音 N 段」。
   const recordingCountBySong = useMemo(() => {
     const map = new Map<string, number>();
@@ -291,12 +308,14 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
   const [personalRankingRecordingsOnly, setPersonalRankingRecordingsOnly] = useState(false);
   // 从某首歌的详情跳进练习榜时记住它，榜单侧栏据此显示「回到这首歌」的按钮。
   const [practiceRankingReturnSongId, setPracticeRankingReturnSongId] = useState<string | null>(null);
+  const [recordingRankingReturn, setRecordingRankingReturn] = useState<RecordingRankingReturn | null>(null);
   const [personalRankingPage, setPersonalRankingPage] = useState(1);
   const [personalRankingSelectMode, setPersonalRankingSelectMode] = useState(false);
   const [selectedPersonalRankingSongIds, setSelectedPersonalRankingSongIds] = useState<string[]>([]);
   const [rankingArtistQuery, setRankingArtistQuery] = useState('');
   const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
   const [selectedSong, setSelectedSong] = useState<Song | null>(null);
+  const [recordingTrimTarget, setRecordingTrimTarget] = useState<RecordingTrimTarget | null>(null);
   const songDetailReturnScrollRef = useRef<number | null>(null);
   // Keep the source tab while the archive panel is unmounted for song details.
   const [roadshowEditorTab, setRoadshowEditorTab] = useState<RoadshowEditorTab>('performance');
@@ -400,6 +419,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
     if (!songRecordSession || typeof window === 'undefined') return;
     clearSongRecordCache(window.localStorage, songRecordSession.alias);
     clearBrowserSongRecordSession();
+    setRecordingRankingReturn(null);
     setAccountMenuOpen(false);
     window.dispatchEvent(new Event(SONG_REQUEST_SESSION_EVENT));
   }, [songRecordSession]);
@@ -929,6 +949,9 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
     () => (practiceRankingReturnSongId ? catalogSongs.find((song) => song.id === practiceRankingReturnSongId) ?? null : null),
     [catalogSongs, practiceRankingReturnSongId],
   );
+  const rankingReturnLabel = recordingRankingReturn
+    ? `返回「${recordingRankingReturn.target.recording.title}」的录音裁剪`
+    : practiceRankingReturnSong && `返回《${practiceRankingReturnSong.title}》的练习记录`;
   const personalRankingReversed = personalRankingMode === 'reverse';
   // 每首歌练过几次（只写感想、没评指数的记录也算），供「只看有录音」时补上练习次数。
   const practiceCountBySong = useMemo(() => {
@@ -939,7 +962,23 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
     }
     return map;
   }, [songRecords]);
+  const falsettoSongs = useMemo(() => {
+    const songs = new Map(catalogSongs.map(song => [song.id, song]));
+    for (const recording of recordingLibrary) {
+      if (falsettoScoresBySong.has(recording.songId) && !songs.has(recording.songId)) {
+        songs.set(recording.songId, { id: recording.songId, title: recording.songTitle, artist: recording.songArtist, category: '录音', featured: false });
+      }
+    }
+    return [...songs.values()].filter(song => falsettoScoresBySong.has(song.id));
+  }, [catalogSongs, recordingLibrary, falsettoScoresBySong]);
   const visiblePersonalRanking = useMemo<PersonalRankingRow[]>(() => {
+    if (personalRankingBoard === 'falsetto') {
+      const rows = falsettoSongs
+        .filter(song => !personalRankingArtist || song.artist === personalRankingArtist)
+        .map(song => ({ song, score: 0, falsettoScores: falsettoScoresBySong.get(song.id)! }))
+        .sort((left, right) => right.falsettoScores[0].score - left.falsettoScores[0].score);
+      return orderPersonalRankingItems(rows, personalRankingMode);
+    }
     // 点亮「只看有录音的歌」时，有录音却没评过分的歌也要占一行：有分的按分排，没分的自动靠后。
     const recordingsOnlyRows = (): PersonalRankingSeed[] => rankSongsByRecordings(
       catalogSongs,
@@ -993,7 +1032,8 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
           // 练习榜只看匹配指数：只评了其它指数的歌会出现在对应的合唱 / 狂扫 / 板凳榜里。
           : base.filter((item) => allowUnscored || item.score > 0);
     return orderPersonalRankingItems(ranked, personalRankingMode);
-  }, [personalRanking, personalRankingArtist, personalRankingMode, personalRankingBoard, personalRankingRecordingsOnly, uploadedRecordingSongIds, catalogSongs, recordingScoresBySong, recordingCountBySong, practiceCountBySong])
+  }, [personalRanking, personalRankingArtist, personalRankingMode, personalRankingBoard, personalRankingRecordingsOnly,
+    uploadedRecordingSongIds, catalogSongs, recordingScoresBySong, recordingCountBySong, practiceCountBySong, falsettoSongs, falsettoScoresBySong]);
   const paginatedPersonalRanking = useMemo(
     () => paginateRankingItems(visiblePersonalRanking, personalRankingPage, PERSONAL_RANKING_PAGE_SIZE),
     [personalRankingPage, visiblePersonalRanking],
@@ -1022,11 +1062,12 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
   const personalRankingPodiumSize = getPersonalRankingPodiumSize(personalRankingArtist ? artistSongCount : null);
   const personalRankingArtists = useMemo(() => {
     const needle = rankingArtistQuery.trim().toLowerCase();
-    return groupSongsByArtist(catalogSongs).filter(({ songs }) => songs.length >= 2).filter(({ artist, songs }) => (
+    const isFalsettoBoard = personalRankingBoard === 'falsetto';
+    return groupSongsByArtist(isFalsettoBoard ? falsettoSongs : catalogSongs).filter(({ songs }) => isFalsettoBoard || songs.length >= 2).filter(({ artist, songs }) => (
       !needle || artist.toLowerCase().includes(needle)
         || songs.some((song) => song.title.toLowerCase().includes(needle))
     ));
-  }, [catalogSongs, rankingArtistQuery]);
+  }, [catalogSongs, falsettoSongs, personalRankingBoard, rankingArtistQuery]);
   const artistGroups = useMemo(() => {
     const grouped = new Map(groupSongsByArtist(catalogSongs).map((group) => [group.artist, group.songs]));
     const needle = query.trim().toLowerCase();
@@ -1182,10 +1223,15 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
     })();
   };
 
-  const openSongDetail = (song: Song) => {
+  const openSongDetail = (song: Song, trimTarget: RecordingTrimTarget | null = null) => {
     if (isFeaturedSongManager(songRecordSession?.alias)) { try { commitRoadshowArchives(parseRoadshowCache(window.localStorage.getItem(ROADSHOW_CACHE_KEY))); } catch {} }
     songDetailReturnScrollRef.current = typeof window === 'undefined' ? null : window.scrollY;
+    setRecordingTrimTarget(trimTarget);
     setSelectedSong(song);
+  };
+  const openFalsettoRating = (song: Song, rating: FalsettoRankingScore) => {
+    const recording = recordingLibrary.find(item => item.id === rating.recordingId);
+    if (recording) openSongDetail(song, { recording, markerTime: rating.start });
   };
   const canOpenPracticeDetails = Boolean(songRecordSession);
   const openPracticeSongDetail = (song: Song) => {
@@ -1194,7 +1240,19 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
       openSongDetail(song);
     }
   };
-  const returnToPracticeSong = () => {
+  const returnFromRanking = () => {
+    if (recordingRankingReturn) {
+      const origin = recordingRankingReturn;
+      setRecordingRankingReturn(null);
+      setActiveSection(origin.section);
+      setSelectedArtist(origin.artist);
+      setRankingView(origin.rankingView);
+      setPersonalRankingBoard(origin.rankingBoard);
+      setPersonalRankingArtist(origin.rankingArtist);
+      openSongDetail(origin.song, origin.target);
+      songDetailReturnScrollRef.current = origin.scrollY;
+      return;
+    }
     if (!practiceRankingReturnSong) return;
     // 与「练习榜」入口对称：进去和回来都回到页面顶部，保证先看到歌曲标题。
     openPracticeSongDetail(practiceRankingReturnSong);
@@ -1494,6 +1552,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
       setSelectedArtist(null);
       return;
     }
+    setRecordingRankingReturn(null);
     setActiveSection(null);
     setQuery('');
   };
@@ -1688,9 +1747,9 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
     return () => { active = false; };
   }, [showingPracticeRanking, songRecordSession]);
 
-  // 切到录音榜时重读一次本机缓存：刚在歌曲详情里评完的分立刻生效，不用等云端。
+  // 切到录音相关榜单时重读本机缓存，让刚保存的评分立刻可见。
   useEffect(() => {
-    if (personalRankingBoard !== 'recording' || !songRecordSession) return;
+    if ((personalRankingBoard !== 'recording' && personalRankingBoard !== 'falsetto') || !songRecordSession) return;
     const merged = mergeSongRecordings(loadRecordingCache(window.localStorage, songRecordSession.alias), recordingSnapshotRef.current);
     recordingSnapshotRef.current = merged;
     setRecordingLibrary(merged);
@@ -2284,8 +2343,8 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
   );
 
   const sectionTitle = activeSection === 'quiz' ? '听歌识曲' : activeSection === 'audience' ? AUDIENCE_DIRECTION.label : HUB_DIRECTIONS.find((item) => item.id === activeSection)?.label;
-  const personalBoardLabel = personalRankingBoard === 'chorus' ? '合唱榜' : personalRankingBoard === 'strum' ? '狂扫榜' : personalRankingBoard === 'stool' ? '板凳榜' : personalRankingBoard === 'recording' ? '录音榜' : '练习榜';
-  const personalBoardNoun = personalRankingBoard === 'chorus' ? '合唱' : personalRankingBoard === 'strum' ? '狂扫' : personalRankingBoard === 'stool' ? '板凳' : personalRankingBoard === 'recording' ? '录音' : '练习';
+  const personalBoardNoun = { practice: '练习', chorus: '合唱', strum: '狂扫', stool: '板凳', recording: '录音', falsetto: '假音' }[personalRankingBoard];
+  const personalBoardLabel = `${personalBoardNoun}榜`;
   const rankingHeading = visibleRankingView === 'requests'
     ? '点歌榜'
     : visibleRankingView === 'personal'
@@ -2465,6 +2524,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
             onOpenPrivateSpace={openPrivateSpace}
             onOpenPracticeRanking={() => {
               setPracticeRankingReturnSongId(selectedSong.id);
+              setRecordingRankingReturn(null);
               setSelectedSong(null);
               setSelectedArtist(null);
               setPersonalRankingArtist(null);
@@ -2472,10 +2532,20 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
               setActiveSection('ranking');
               window.scrollTo({ top: 0, behavior: 'auto' });
             }}
-            onOpenRecordingRanking={() => {
-              // 从录音裁剪弹窗直达录音榜：直接落到「录音榜」，不留下「回到这首歌」的返回按钮。
+            initialRecordingTarget={recordingTrimTarget ?? undefined}
+            onOpenRecordingRanking={(board, target) => {
+              setRecordingRankingReturn({
+                song: selectedSong,
+                target,
+                section: activeSection,
+                artist: selectedArtist,
+                rankingView,
+                rankingBoard: personalRankingBoard,
+                rankingArtist: personalRankingArtist,
+                scrollY: songDetailReturnScrollRef.current,
+              });
               setPracticeRankingReturnSongId(null);
-              setPersonalRankingBoard('recording');
+              setPersonalRankingBoard(board);
               setPersonalRankingPage(1);
               setSelectedSong(null);
               setSelectedArtist(null);
@@ -2521,6 +2591,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                         setPersonalRankingBoard('chorus');
                         setPersonalRankingArtist(null);
                         setPracticeRankingReturnSongId(null);
+                        setRecordingRankingReturn(null);
                         setPersonalRankingPage(1);
                         setPersonalRankingSelectMode(false);
                         setSelectedPersonalRankingSongIds([]);
@@ -2665,9 +2736,9 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                       <ol
                         key={`practice-ranking-${personalRankingBoard}-${personalRankingMode}-${personalRankingRecordingsOnly}-${paginatedPersonalRanking.page}`}
                         tabIndex={paginatedPersonalRanking.items.length > PERSONAL_RANKING_SCROLL_THRESHOLD ? 0 : undefined}
-                        aria-label={paginatedPersonalRanking.items.length > PERSONAL_RANKING_SCROLL_THRESHOLD ? `${personalRankingArtist ?? '总榜'}${personalBoardLabel}${personalRankingBoard === 'chorus' ? '按合唱指数' : personalRankingBoard === 'strum' ? '按狂扫指数' : personalRankingBoard === 'stool' ? '按板凳指数' : personalRankingBoard === 'recording' ? '按录音指数' : personalRankingReversed ? '倒序' : '按匹配指数'}排行，可上下滚动` : undefined}
+                        aria-label={paginatedPersonalRanking.items.length > PERSONAL_RANKING_SCROLL_THRESHOLD ? `${personalRankingArtist ?? '总榜'}${personalBoardLabel}${personalRankingBoard !== 'practice' ? `按${personalBoardNoun}指数` : personalRankingReversed ? '倒序' : '按匹配指数'}排行，可上下滚动` : undefined}
                         className={`space-y-3 ${paginatedPersonalRanking.items.length > PERSONAL_RANKING_SCROLL_THRESHOLD ? 'max-h-[42rem] overflow-y-auto overscroll-contain pr-2' : ''}`}
-                      >{paginatedPersonalRanking.items.map(({ song, score, chorusScore, strumScore, strumBpm, stoolScore, practiceCount, recordingScore, recordingCount, recordingScores, originalRank }) => {
+                      >{paginatedPersonalRanking.items.map(({ song, score, chorusScore, strumScore, strumBpm, stoolScore, practiceCount, recordingScore, recordingCount, recordingScores, falsettoScores, originalRank }) => {
                       const quality = getMatchQuality(Math.round(score));
                       const chorusQuality = chorusScore ? getMatchQuality(chorusScore) : null;
                       const strumQuality = strumScore ? getMatchQuality(strumScore) : null;
@@ -2676,7 +2747,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                       const isInLatestRoadshow = Boolean(latestRoadshow && prepareLatestRoadshowPerformanceSong([latestRoadshow], song).kind === 'duplicate');
                       const isSelectedForRoadshow = selectedPersonalRankingSongIds.includes(song.id);
                       return (
-                        <li key={song.id} className={`flex items-center gap-4 rounded-2xl border p-4 transition ${isSelectedForRoadshow ? 'border-orange-200/45 bg-orange-300/[.08] shadow-[0_0_18px_rgba(253,186,116,.08)]' : 'border-white/10 bg-white/[.035]'}`}>
+                        <li key={song.id} className={`flex items-center gap-4 rounded-2xl border p-4 transition ${falsettoScores ? 'flex-wrap' : ''} ${isSelectedForRoadshow ? 'border-orange-200/45 bg-orange-300/[.08] shadow-[0_0_18px_rgba(253,186,116,.08)]' : 'border-white/10 bg-white/[.035]'}`}>
                           <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-full font-serif font-black ${RANKING_MEDAL_CLASSES[getRankingMedalTone(originalRank - 1, personalRankingPodiumSize)]}`}>{originalRank}</span>
                           <button type="button" disabled={!canOpenPracticeDetails} onClick={() => openPracticeSongDetail(song)} title={canOpenPracticeDetails ? '查看我的私人练习档案' : '登录本人私有空间后可查看详情'} className={`min-w-0 flex-1 text-left ${canOpenPracticeDetails ? '' : 'cursor-default'}`}>
                             <span className="flex min-w-0 items-center gap-2">
@@ -2687,7 +2758,9 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                                 </span>
                               )}
                             </span>
-                            <span className="block truncate text-xs text-white/40">{canOpenPracticeDetails
+                            <span className="block truncate text-xs text-white/40">{falsettoScores
+                              ? `${song.artist} · ${falsettoScores.length} 条评价`
+                              : canOpenPracticeDetails
                               ? personalRankingBoard === 'recording'
                                 ? `${song.artist} · 录音 ${recordingCount ?? 1} 段`
                                 : `${song.artist} · 练习 ${practiceCount ?? 0} 次`
@@ -2704,7 +2777,11 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                                 {isInLatestRoadshow || isSelectedForRoadshow ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
                               </button>
                             )}
-                            {personalRankingBoard === 'chorus' ? (
+                            {falsettoScores ? (
+                              <strong className="font-serif text-xl" style={{ color: getFalsettoQuality(falsettoScores[0].score)?.color }}>
+                                {falsettoScores[0].score}<small className="ml-1 font-sans text-[10px] font-normal text-white/50">最高分</small>
+                              </strong>
+                            ) : personalRankingBoard === 'chorus' ? (
                               chorusScore ? (
                                 <>
                                   <em className={`practice-quality ${chorusQuality?.tone ?? 'white'}`}>{chorusQuality?.label ?? '—'}</em>
@@ -2755,25 +2832,46 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                               <span className="text-sm leading-none text-white/25" title="还没评过匹配指数" aria-label="还没评过匹配指数">—</span>
                             )}
                           </span>
+                          {falsettoScores && (
+                            <ul aria-label={`${song.title}的假音评价`} className="w-full space-y-1.5 sm:pl-14">
+                              {falsettoScores.map(rating => {
+                                const quality = getFalsettoQuality(rating.score);
+                                return (
+                                  <li key={`${rating.recordingId}-${rating.start}`}>
+                                    <button type="button" onClick={() => openFalsettoRating(song, rating)}
+                                      className="flex min-h-10 w-full items-center gap-2 rounded-lg border border-white/10 bg-black/25 px-2.5 py-1.5 text-left text-xs hover:border-violet-200/35 hover:bg-violet-300/10">
+                                      <span className="min-w-0 flex-1">
+                                        {rating.topic && <strong className="block truncate text-white/90">{rating.topic}</strong>}
+                                        <span className="block truncate text-white/60">{rating.recordingTitle} · <span className="font-mono tabular-nums">{formatMarkerTime(rating.start)}–{formatMarkerTime(rating.end)}</span></span>
+                                      </span>
+                                      <strong className="shrink-0 tabular-nums" style={{ color: quality?.color }}>{rating.score}/{FALSETTO_SCORE_MAX} {quality?.label}</strong>
+                                      <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-white/45" />
+                                    </button>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
                         </li>
                       );
                       })}</ol>
-                      ) : <div className="grid min-h-64 place-items-center text-center text-white/40"><div><Target className="mx-auto h-9 w-9 opacity-40" /><p className="mt-3">{personalRankingRecordingsOnly ? '当前榜单没有上传过录音的歌曲' : songRecordSession ? personalRankingArtist ? `${personalRankingArtist}还没有${personalBoardNoun}记录` : `还没有${personalBoardNoun}记录` : publicRankingStatus || (personalRankingArtist ? `${personalRankingArtist}暂无公开排行` : '暂无公开排行')}</p></div></div>}
-                      {(songRecordSession || paginatedPersonalRanking.pageCount > 1) && (
+                      ) : <div className="grid min-h-64 place-items-center text-center text-white/40"><div><Target className="mx-auto h-9 w-9 opacity-40" /><p className="mt-3">{personalRankingBoard === 'falsetto' ? '还没有假音评分' : personalRankingRecordingsOnly ? '当前榜单没有上传过录音的歌曲' : songRecordSession ? personalRankingArtist ? `${personalRankingArtist}还没有${personalBoardNoun}记录` : `还没有${personalBoardNoun}记录` : publicRankingStatus || (personalRankingArtist ? `${personalRankingArtist}暂无公开排行` : '暂无公开排行')}</p></div></div>}
                         <nav aria-label="练习榜分页" className="mt-5 flex flex-wrap items-center justify-center gap-3 text-xs text-white/45">
-                          {songRecordSession && (
+                          {songRecordSession && personalRankingBoard !== 'falsetto' && (
                             <button type="button" aria-label="只看已上传录音的歌曲" title="只看已上传录音的歌曲：没评分的也留着，排在后面" aria-pressed={personalRankingRecordingsOnly}
                               onClick={() => setPersonalRankingRecordingsOnly(current => !current)}
                               className="grid h-9 w-9 place-items-center rounded-full border border-amber-200/20 bg-amber-300/10 text-amber-200 hover:bg-amber-300/20 aria-pressed:border-amber-200/60 aria-pressed:bg-amber-300 aria-pressed:text-black">
                               <Mic2 aria-hidden="true" className="h-4 w-4" />
                             </button>
                           )}
+                          {(songRecordSession || paginatedPersonalRanking.pageCount > 1) && <>
                           <span>共 {paginatedPersonalRanking.total} 首</span>
                           <span className="flex items-center gap-2 rounded-full border border-white/10 bg-black/30 p-1">
                             <button type="button" aria-label="上一页练习榜" disabled={paginatedPersonalRanking.page === 1} onClick={() => setPersonalRankingPage((current) => Math.max(1, current - 1))} className="grid h-8 w-8 place-items-center rounded-full text-white/60 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-20"><ChevronLeft className="h-4 w-4" /></button>
                             <strong className="min-w-14 text-center font-bold text-white/70">{paginatedPersonalRanking.page} / {paginatedPersonalRanking.pageCount}</strong>
                             <button type="button" aria-label="下一页练习榜" disabled={paginatedPersonalRanking.page === paginatedPersonalRanking.pageCount} onClick={() => setPersonalRankingPage((current) => Math.min(paginatedPersonalRanking.pageCount, current + 1))} className="grid h-8 w-8 place-items-center rounded-full text-white/60 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-20"><ChevronRight className="h-4 w-4" /></button>
                           </span>
+                          </>}
                           {canManageFeaturedSongs && visiblePersonalRanking.length > 0 && (
                             <span className="flex items-center gap-2 rounded-full border border-orange-200/15 bg-orange-300/10 p-1">
                               {personalRankingSelectMode && (
@@ -2793,8 +2891,12 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                               </button>
                             </span>
                           )}
+                          <button type="button" aria-label="切换练习榜正倒序" aria-pressed={personalRankingReversed}
+                            onClick={() => { setPersonalRankingMode(togglePersonalRankingReverse); setPersonalRankingPage(1); }}
+                            className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-black transition ${personalRankingReversed ? 'border-orange-200/40 bg-orange-300 text-black' : 'border-white/10 bg-black/30 text-white/55 hover:text-white'}`}>
+                            <ArrowUpDown aria-hidden="true" className="h-4 w-4" />{personalRankingReversed ? '倒序' : '正序'}
+                          </button>
                         </nav>
-                      )}
                     </>
                   ) : (
                     quizRankingMode === 'participants' ? (
@@ -2892,7 +2994,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                         <Search className="h-4 w-4 shrink-0 text-orange-200/55" />
                         <input value={rankingArtistQuery} onChange={(event) => setRankingArtistQuery(event.target.value)} placeholder="搜索歌手或歌曲" className="min-w-0 flex-1 bg-transparent text-xs text-white outline-none placeholder:text-white/28" />
                       </label>
-                      {songRecordSession && (
+                      {songRecordSession && <>
                         <button
                           type="button"
                           aria-label="录音榜"
@@ -2901,22 +3003,16 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                           onClick={() => { setPersonalRankingBoard((current) => (current === 'recording' ? 'practice' : 'recording')); setPersonalRankingPage(1); }}
                           className={`inline-flex w-[calc((100%-1.125rem)/4)] shrink-0 items-center justify-center rounded-xl border py-3 text-sm font-black transition ${personalRankingBoard === 'recording' ? 'border-orange-300/45 bg-orange-300 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-orange-200/25 hover:text-white'}`}
                         >录音榜</button>
-                      )}
-                      <button
-                        type="button"
-                        aria-label="切换练习榜正倒序"
-                        aria-pressed={personalRankingReversed}
-                        onClick={() => { setPersonalRankingMode(togglePersonalRankingReverse); setPersonalRankingPage(1); }}
-                        className={`inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-black transition ${personalRankingReversed ? 'border-orange-200/40 bg-orange-300 text-black' : 'border-white/10 bg-black/30 text-white/55 hover:text-white'}`}
-                      >
-                        <ArrowUpDown className="h-4 w-4" />{personalRankingReversed ? '倒序' : '正序'}
-                      </button>
-                      {practiceRankingReturnSong && (
+                        <button type="button" aria-pressed={personalRankingBoard === 'falsetto'}
+                          onClick={() => { setPersonalRankingBoard('falsetto'); setPersonalRankingArtist(null); setPersonalRankingPage(1); }}
+                          className={`inline-flex w-[calc((100%-1.125rem)/4)] shrink-0 items-center justify-center rounded-xl border py-3 text-sm font-black transition ${personalRankingBoard === 'falsetto' ? 'border-violet-200/45 bg-violet-200 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-violet-200/25 hover:text-white'}`}>假音榜</button>
+                      </>}
+                      {rankingReturnLabel && (
                         <button
                           type="button"
-                          aria-label={`返回《${practiceRankingReturnSong.title}》的练习记录`}
-                          title={`返回《${practiceRankingReturnSong.title}》的练习记录`}
-                          onClick={returnToPracticeSong}
+                          aria-label={rankingReturnLabel}
+                          title={rankingReturnLabel}
+                          onClick={returnFromRanking}
                           className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-orange-200/25 bg-orange-300/10 text-orange-100 transition hover:border-orange-200/45 hover:bg-orange-300/20"
                         >
                           <ArrowLeft className="h-4 w-4" />

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  appendRecordingRating, collectRecordingScores, getRecordingScoreHistory, isRecordingScore, mergeSongRecordings, parseRecordingScoreInput, parseSongRecordings,
+  appendRecordingRating, collectFalsettoScores, collectRecordingScores, getRecordingScoreHistory, isRecordingScore, mergeSongRecordings, parseRecordingScoreInput, parseSongRecordings,
   RECORDING_CACHE_LIMIT, trimRecordingCache,
   type SongRecording,
 } from '../src/components/SongRequest/songRecordings.ts';
@@ -34,6 +34,25 @@ test('录音指数只认 70–100 的整数', () => {
   assert.equal(isRecordingScore(0), false);
   assert.equal(isRecordingScore(undefined), false);
   assert.equal(isRecordingScore('92'), false);
+});
+
+test('假音榜保留每首歌的全部有效片段，最高分排首并保留录音和时间来源', () => {
+  const marker = { time: 2, end: 5, note: '', color: '#7dd3fc' as const };
+  const scores = collectFalsettoScores([
+    recording({ title: '第一段', markers: [{ ...marker, falsettoScore: 6 }] }),
+    recording({ id: 'rec-2', title: '第二段', markers: [
+      { ...marker, falsettoScore: 10 }, { ...marker, time: 8, end: 9, falsettoScore100: 79 },
+      { ...marker, time: 10, end: 11, falsettoScore100: 0 },
+    ] }),
+    recording({ id: 'rec-3', songId: 'song-2', markers: [{ ...marker, falsettoScore: null }] }),
+    recording({ id: 'rec-4', songId: 'song-3', markers: [{ ...marker, end: undefined, falsettoScore: 10 }] }),
+  ]);
+  assert.deepEqual([...scores], [['song-1', [
+    { score: 100, recordingId: 'rec-2', recordingTitle: '第二段', start: 2, end: 5 },
+    { score: 79, recordingId: 'rec-2', recordingTitle: '第二段', start: 8, end: 9 },
+    { score: 60, recordingId: 'rec-1', recordingTitle: '第一段', start: 2, end: 5 },
+    { score: 0, recordingId: 'rec-2', recordingTitle: '第二段', start: 10, end: 11 },
+  ]]]);
 });
 
 test('输入框内容只收 70–100 整数，其余一律当作没评', () => {

@@ -52,5 +52,5 @@ test('数值框的草稿会跟着增益被撤回而清掉', () => {
 
 test('保存后把当前这一步的历史对齐到裁完的删段', () => {
   assert.match(source, /entries: current\.entries\.map\(\(entry, index\) => \(index === current\.index \? \{ \.\.\.entry, cuts: visibleCuts \} : entry\)\)/);
-  assert.match(source, /saveRef\.current = save;/);
+  assert.match(source, /saveRef\.current = \(\) => \{\s*save\(\);\s*saveScore\(\);\s*\};/);
 });

@@ -1245,6 +1245,39 @@ test('segment comment ends survive save, trim from an older client, and reload',
   assert.deepEqual((await save({ markers: [] })).recording.markers, []);
 });
 
+test('falsetto scores sync on segment comments, survive legacy writes, and can be cleared', async () => {
+  const store = memoryStore();
+  const handler = loadFunction().createHandler(store);
+  const account = { alias: 'falsetto-owner', password: 'falsetto-fixture-password' };
+  await seedExistingAccount(store, account);
+  const recording = {
+    id: 'falsetto-rec', title: '录音', songId: 'song-one', songTitle: '测试', songArtist: '测试歌手',
+    fileID: `cloud://fixture/song-request-recordings/${'a'.repeat(64)}/${'b'.repeat(64)}/take.mp3`,
+    fileName: 'take.mp3', mimeType: 'audio/mpeg', size: 100, duration: 30, clipStart: 0, clipEnd: 30,
+    createdAt: '2026-11-25T12:00:00.000Z', updatedAt: '2026-11-25T12:00:00.000Z',
+  };
+  const marker = { time: 3, end: 5, note: '副歌', color: '#7dd3fc' };
+  const save = value => handler({ action: 'recordings:save', ...account, recording: { ...recording, markers: [value] } });
+  assert.deepEqual((await save({ ...marker, falsettoScore: 9 })).recording?.markers, [{ ...marker, falsettoScore: 9 }]);
+  assert.equal((await save(marker)).recording.markers[0].falsettoScore, 9);
+  assert.equal((await save({ ...marker, end: undefined, falsettoScore: 9 })).error, 'INVALID_RECORDING');
+  assert.equal((await save({ ...marker, falsettoScore: 11 })).error, 'INVALID_RECORDING');
+  assert.equal((await save({ ...marker, falsettoScore: null })).recording.markers[0].falsettoScore, null);
+  for (const score of [0, 7, 100]) {
+    assert.deepEqual((await save({ ...marker, falsettoScore100: score })).recording?.markers, [{ ...marker, falsettoScore100: score }]);
+    assert.equal((await save(marker)).recording.markers[0].falsettoScore100, score);
+  }
+  for (const invalid of [-1, 101, 39.5, '40']) {
+    assert.equal((await save({ ...marker, falsettoScore100: invalid })).error, 'INVALID_RECORDING');
+  }
+  assert.equal((await save({ ...marker, end: undefined, falsettoScore100: 0 })).error, 'INVALID_RECORDING');
+  assert.equal((await save({ ...marker, falsettoScore100: null })).recording.markers[0].falsettoScore100, null);
+  assert.equal((await save({ ...marker, topic: null })).recording.markers[0].topic, null);
+  assert.equal((await save(marker)).recording.markers[0].topic, null);
+  const { recordings } = await handler({ action: 'recordings:pull', ...account });
+  assert.deepEqual(recordings[0].markers, [{ ...marker, topic: null, falsettoScore100: null }]);
+});
+
 // 站主练到第 31 段时，云端静默返回 SYNC_FAILED，前端只能显示「云端暂时没有回应」。
 // 现在上限放宽到 2000，并且把「到顶了」「元数据塞满」「数据不合规」分开报给前端。
 test('recording cap allows 2000 takes and reports a dedicated limit error', async () => {

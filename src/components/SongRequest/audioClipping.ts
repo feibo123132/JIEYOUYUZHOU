@@ -93,6 +93,11 @@ export const formatDuration = (seconds: number, withTenths = false): string => {
   return `${minutes}:${withTenths ? rest.padStart(4, '0') : rest}`;
 };
 
+export const formatMarkerTime = (time: number) => {
+  const milliseconds = Math.round(time * 1000);
+  return `${formatDuration(Math.floor(milliseconds / 1000))}.${String(milliseconds % 1000).padStart(3, '0')}`;
+};
+
 export const formatFileSize = (bytes: number): string => {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;

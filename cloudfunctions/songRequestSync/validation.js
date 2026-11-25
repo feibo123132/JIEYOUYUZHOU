@@ -463,7 +463,7 @@ const validateRecording = (value) => {
     markers = value.markers.map((marker) => {
       if (!marker || !Number.isFinite(marker.time) || marker.time < 0 || marker.time > duration
         || times.has(marker.time) || typeof marker.note !== 'string'
-        || (marker.topic !== undefined && typeof marker.topic !== 'string')
+        || (marker.topic != null && typeof marker.topic !== 'string')
         || typeof marker.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(marker.color)) {
         throw new Error('INVALID_RECORDING');
       }
@@ -472,11 +472,22 @@ const validateRecording = (value) => {
         || marker.end - marker.time < 0.05 || marker.end > duration + 0.5)) {
         throw new Error('INVALID_RECORDING');
       }
+      const falsettoScore = marker.falsettoScore;
+      const falsettoScore100 = marker.falsettoScore100;
+      if (falsettoScore !== undefined && (marker.end === undefined
+        || (falsettoScore !== null && (!Number.isInteger(falsettoScore) || falsettoScore < 1 || falsettoScore > 10)))) {
+        throw new Error('INVALID_RECORDING');
+      }
+      if (falsettoScore100 !== undefined && (marker.end === undefined
+        || (falsettoScore100 !== null && (!Number.isInteger(falsettoScore100) || falsettoScore100 < 0 || falsettoScore100 > 100)))) {
+        throw new Error('INVALID_RECORDING');
+      }
       times.add(marker.time);
       return {
         time: marker.time, note: marker.note, color: marker.color.toLowerCase(),
         ...(marker.end === undefined ? {} : { end: marker.end }),
         ...(marker.topic === undefined ? {} : { topic: marker.topic }),
+        ...(falsettoScore100 !== undefined ? { falsettoScore100 } : falsettoScore === undefined ? {} : { falsettoScore }),
       };
     }).sort((left, right) => left.time - right.time);
   }
