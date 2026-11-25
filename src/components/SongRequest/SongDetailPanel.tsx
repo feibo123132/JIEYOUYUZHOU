@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarDays, ChevronDown, ChevronUp, Cloud, Disc3, FileText, Guitar, Headphones, MessageCircle, Mic, Music4, Pencil, Save, Scissors, Target, Trash2, Upload } from 'lucide-react';
+import { CalendarDays, ChevronDown, ChevronUp, Cloud, Disc3, FileText, Guitar, Headphones, MessageCircle, Mic, Music4, Save, Target, Trash2, Upload, Waves } from 'lucide-react';
 import SongRecordings, { type SongRecordingsHandle } from './SongRecordingPanel';
+import VocalSeparationDialog, { type VocalRecordingSource } from './VocalSeparationDialog';
 import { isFeaturedSongManager } from './songRequest';
 import type { Song } from './songCatalog';
 import { findSongRoadshowHistory, type RoadshowRecord } from './roadshow';
@@ -141,7 +142,7 @@ const SongDetailPanel = ({
   const [quizMenuOpen, setQuizMenuOpen] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
   const [scoreViewerOpen, setScoreViewerOpen] = useState(false);
-  const [scoreEditorRequested, setScoreEditorRequested] = useState(false);
+  const [vocalSeparation, setVocalSeparation] = useState<{ recording?: VocalRecordingSource } | null>(null);
   const [lyricsEditorOpen, setLyricsEditorOpen] = useState(false);
   const [lyricsDraft, setLyricsDraft] = useState(score?.lyrics ?? '');
   const [scoreNoteDraft, setScoreNoteDraft] = useState(score?.scoreNote ?? '');
@@ -587,7 +588,7 @@ const SongDetailPanel = ({
             {scorePages.length > 0 && (
               <button
                 type="button"
-                onClick={() => { setScoreEditorRequested(false); setScoreViewerOpen(true); }}
+                onClick={() => setScoreViewerOpen(true)}
                 className="inline-flex h-11 items-center gap-2 rounded-full bg-orange-400 px-5 text-sm font-black text-black transition hover:bg-orange-300"
               >
                 <Music4 className="h-4 w-4" />打开谱子
@@ -622,18 +623,14 @@ const SongDetailPanel = ({
                 />
               </label>
             )}
-            {session && (
-              <button
-                type="button"
-                disabled={!recordingCount}
-                onClick={() => recordingsRef.current?.openTrimPicker()}
-                title={recordingCount ? '打开波形精细裁剪' : '请先上传录音'}
-                className="inline-flex h-11 items-center gap-2 rounded-full border border-white/10 bg-black/25 px-5 text-sm font-black text-white/70 transition hover:border-orange-200/30 hover:text-white disabled:opacity-35"
-              >
-                <Scissors className="h-4 w-4" />音频裁剪
-              </button>
-            )}
-            {session && scorePages.length > 0 && <button type="button" disabled={Boolean(scoreBusy || scoreBusyLocal)} onClick={() => { setScoreEditorRequested(true); setScoreViewerOpen(true); }} className="inline-flex h-11 items-center gap-2 rounded-full border border-orange-200/30 bg-orange-300/10 px-5 text-sm font-black text-orange-100 transition hover:bg-orange-300/20 disabled:opacity-40"><Pencil className="h-4 w-4" />编辑谱子</button>}
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              onClick={() => setVocalSeparation({})}
+              className="inline-flex h-11 items-center gap-2 rounded-full border border-teal-200/25 bg-teal-950/70 px-5 text-sm font-black text-teal-100 transition hover:border-teal-200/50 hover:bg-teal-900/70"
+            >
+              <Waves className="h-4 w-4" aria-hidden="true" />人声分离
+            </button>
             {(session || score?.lyrics?.trim()) && (
               <button
                 type="button"
@@ -657,6 +654,7 @@ const SongDetailPanel = ({
             onPlayingChange={setIsRecordingPlaying}
             showWaveform={scoreViewerOpen}
             onWaveformChange={setRecordingWaveform}
+            onSeparateRecording={(recording) => setVocalSeparation({ recording })}
             onOpenRecordingBoard={onOpenRecordingRanking}
           />
         )}
@@ -711,6 +709,8 @@ const SongDetailPanel = ({
         )}
       </section>
 
+      {vocalSeparation && <VocalSeparationDialog recording={vocalSeparation.recording} onClose={() => setVocalSeparation(null)} />}
+
       {scoreViewerOpen && scorePages.length > 0 && (
         <ScoreViewer
           songId={song.id}
@@ -729,8 +729,7 @@ const SongDetailPanel = ({
             readPosition: () => recordingsRef.current?.readPlaybackPosition() ?? 0,
             seek: async position => recordingsRef.current?.seekPlayback(position),
           } : undefined}
-          startEditing={scoreEditorRequested}
-          onClose={() => { setScoreViewerOpen(false); setScoreEditorRequested(false); }}
+          onClose={() => setScoreViewerOpen(false)}
         />
       )}
 

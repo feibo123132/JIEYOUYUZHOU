@@ -384,6 +384,40 @@ const publicArtistSettings = (settings) => {
   return snapshot;
 };
 const buildWritableWorkspace = ({ _id: _documentId, ...workspace }) => workspace;
+
+const applyWorkspaceRecordingUpdate = async (workspace, update, write) => {
+  const { recordings, updatedAt, result } = update(workspace.recordings ?? []);
+  await write(buildWritableWorkspace({ ...workspace, recordings, updatedAt }));
+  return result;
+};
+
+const updateWorkspaceRecordingsAtomically = (db, id, update) => db.runTransaction(async (transaction) => {
+  const ref = transaction.collection('song_request_workspaces').doc(id);
+  const { data } = await ref.get();
+  const workspace = Array.isArray(data) ? data[0] : data;
+  if (!workspace) throw new Error('AUTH_FAILED');
+  return applyWorkspaceRecordingUpdate(workspace, update, value => ref.set(value));
+});
+
+const updateRecordingWorkspace = (store, id, workspace, update) => (
+  store.updateWorkspaceRecordings
+    ? store.updateWorkspaceRecordings(id, update)
+    : applyWorkspaceRecordingUpdate(workspace, update, value => store.setWorkspace(id, value))
+);
+
+const mergeStoredRecordingRatings = (existing, incoming) => {
+  const oldRatings = existing?.scoreHistory ?? [];
+  if (!oldRatings.length && !incoming?.length) return undefined;
+  const byId = new Map([...(incoming ?? []), ...oldRatings].map(rating => [rating.id, rating]));
+  const legacyScore = existing?.score;
+  if (!oldRatings.length && Number.isInteger(legacyScore) && legacyScore >= 70 && legacyScore <= 100
+    && ![...byId.values()].some(rating => rating.score === legacyScore)) {
+    const id = `legacy-${legacyScore}`;
+    byId.set(id, { id, score: legacyScore });
+  }
+  return [...byId.values()].sort((left, right) =>
+    (left.ratedAt ?? '').localeCompare(right.ratedAt ?? '') || left.id.localeCompare(right.id));
+};
 const ownerSongScoreSeedPending = () => ({ version: OWNER_SONG_SCORE_SEED_VERSION, status: 'pending' });
 const ownerSongScoreSeedDone = (seededAt) => ({ version: OWNER_SONG_SCORE_SEED_VERSION, status: 'done', seededAt });
 const shouldSeedOwnerSongScores = (workspace) => (
@@ -911,9 +945,10 @@ function createHandler(store) {
         return { ok: true, ...chunk };
       }
 
-      if (request.action === 'recordings:save') {
-        const recordings = [...(workspace.recordings || [])];
+      if (request.action === 'recordings:save') return await updateRecordingWorkspace(store, id, workspace, (current) => {
+        const recordings = [...current];
         const index = recordings.findIndex((item) => item.id === request.recording.id);
+        if (recordings[index]?.deletedAt) throw new Error('NOT_FOUND');
         const existingMarkers = recordings[index]?.markers;
         const gain = request.recording.gain ?? recordings[index]?.gain;
         // Older clients omit topics even when they send the marker list.
@@ -929,41 +964,39 @@ function createHandler(store) {
             ...(marker.end === undefined && end !== undefined ? { end } : {}),
           };
         }) ?? existingMarkers;
-        // 录音指数：显式送 0 表示清空评分；字段省略表示本次客户端没带，沿用云端已有的分。
-        const incomingScore = request.recording.score;
-        const score = incomingScore === undefined
-          ? recordings[index]?.score
-          : (incomingScore >= 70 && incomingScore <= 100 ? incomingScore : undefined);
+        // 旧客户端每次保存裁剪也会送单个分数。有历史后以评分事件为准。
+        const scoreHistory = mergeStoredRecordingRatings(recordings[index], request.recording.scoreHistory);
+        const score = scoreHistory?.at(-1)?.score ?? (request.recording.score ?? recordings[index]?.score);
         const saved = {
           ...request.recording,
-          ...(score === undefined ? {} : { score }),
+          ...(score ? { score } : {}),
+          ...(scoreHistory === undefined ? {} : { scoreHistory }),
           ...(markers === undefined ? {} : { markers }),
           ...(gain === undefined ? {} : { gain }),
           workspaceId: id,
           updatedAt: store.now(),
         };
-        if (score === undefined) delete saved.score;
+        if (!score) delete saved.score;
+        if (!scoreHistory) delete saved.scoreHistory;
         if (index >= 0) recordings[index] = saved;
         else {
           const active = recordings.filter((item) => !item.deletedAt);
           if (active.length >= SONG_RECORDING_LIMIT) throw new Error('RECORDING_LIMIT_REACHED');
-          // 条数没到顶、但元数据已经胖到会让 pull 撑爆响应体时，同样要挡住，否则全设备一起失联。
-          if (Buffer.byteLength(JSON.stringify([...active, saved])) > SONG_RECORDING_META_MAX_BYTES) {
-            throw new Error('RECORDING_STORAGE_FULL');
-          }
           recordings.push(saved);
         }
-        await store.setWorkspace(id, { ...workspace, recordings, updatedAt: saved.updatedAt });
-        return { ok: true, recording: saved };
-      }
+        if (Buffer.byteLength(JSON.stringify(recordings.filter(item => !item.deletedAt))) > SONG_RECORDING_META_MAX_BYTES) {
+          throw new Error('RECORDING_STORAGE_FULL');
+        }
+        return { recordings, updatedAt: saved.updatedAt, result: { ok: true, recording: saved } };
+      });
 
-      if (request.action === 'recordings:delete') {
-        const recordings = (workspace.recordings || []).map((item) => (
-          item.id === request.id ? { ...item, deletedAt: store.now() } : item
+      if (request.action === 'recordings:delete') return await updateRecordingWorkspace(store, id, workspace, (current) => {
+        const updatedAt = store.now();
+        const recordings = current.map((item) => (
+          item.id === request.id ? { ...item, deletedAt: updatedAt } : item
         ));
-        await store.setWorkspace(id, { ...workspace, recordings, updatedAt: store.now() });
-        return { ok: true };
-      }
+        return { recordings, updatedAt, result: { ok: true } };
+      });
 
       // 兜底读谱：谱页在页面里用 <img> 能显示（不走跨域），但编辑器要用 fetch + canvas 取像素，
       // 一旦云存储没给这个站点开 CORS，浏览器就会拦下来。这里由云函数代取原图，
@@ -1074,6 +1107,7 @@ exports.main = async (event) => {
         }
       },
       setWorkspace: (id, value) => workspaces.doc(id).set(buildWritableWorkspace(value)),
+      updateWorkspaceRecordings: (id, update) => updateWorkspaceRecordingsAtomically(db, id, update),
       async getTagEntries() {
         const entries = [];
         for (let offset = 0; ; offset += 100) {
@@ -1404,6 +1438,7 @@ exports.clearQuizRankingAtomically = clearQuizRankingAtomically;
 exports.filterQuizRankingRoadshows = filterQuizRankingRoadshows;
 exports.incrementVoteAtomically = incrementVoteAtomically;
 exports.buildWritableWorkspace = buildWritableWorkspace;
+exports.updateWorkspaceRecordingsAtomically = updateWorkspaceRecordingsAtomically;
 exports.buildSoftDeletedSongRecord = buildSoftDeletedSongRecord;
 exports.buildPublicPracticeRanking = buildPublicPracticeRanking;
 exports.buildPublicQuizRanking = buildPublicQuizRanking;

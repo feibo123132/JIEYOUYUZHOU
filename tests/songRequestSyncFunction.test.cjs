@@ -109,6 +109,54 @@ test('recording markers and gain sync privately and survive older clients saving
   assert.deepEqual((await pull(other)).recordings, []);
 });
 
+test('recording ratings merge concurrent devices and survive older trim saves and retries', async () => {
+  const store = memoryStore();
+  const { createHandler, updateWorkspaceRecordingsAtomically } = loadFunction();
+  let queued = Promise.resolve();
+  const db = {
+    runTransaction(callback) {
+      const operation = queued.then(() => callback({
+        collection: () => ({ doc: id => ({
+          get: async () => ({ data: await store.getWorkspace(id) }),
+          set: value => store.setWorkspace(id, value),
+        }) }),
+      }));
+      queued = operation.catch(() => {});
+      return operation;
+    },
+  };
+  store.updateWorkspaceRecordings = (id, update) => updateWorkspaceRecordingsAtomically(db, id, update);
+  const handler = createHandler(store);
+  const account = { alias: 'rating-owner', password: 'rating-fixture-password' };
+  await seedExistingAccount(store, account);
+  const recording = {
+    id: 'rec-history', title: '录音', songId: 'song-1', songTitle: '测试歌曲', songArtist: '测试歌手',
+    fileID: `cloud://fixture/song-request-recordings/${'a'.repeat(64)}/${'b'.repeat(64)}/take.mp3`,
+    fileName: 'take.mp3', mimeType: 'audio/mpeg', size: 100, duration: 30, clipStart: 0, clipEnd: 30,
+    createdAt: '2026-11-01T10:00:00.000Z', updatedAt: '2026-11-01T10:00:00.000Z',
+  };
+  const save = fields => handler({ action: 'recordings:save', ...account, recording: { ...recording, ...fields } });
+  const pull = async () => (await handler({ action: 'recordings:pull', ...account })).recordings[0];
+  const old = { id: 'legacy-87', score: 87 };
+  const pc = { id: 'device-pc', score: 95, ratedAt: '2026-11-24T11:00:00.000Z' };
+  const phone = { id: 'device-phone', score: 91, ratedAt: '2026-11-24T11:02:00.000Z' };
+  assert.equal((await save({ score: 87 })).recording?.score, 87);
+
+  const rated = await Promise.all([save({ scoreHistory: [pc] }), save({ scoreHistory: [old, phone] })]);
+  assert.ok(rated.every(result => result.ok));
+  assert.deepEqual((await pull()).scoreHistory, [old, pc, phone]);
+  assert.equal((await pull()).score, 91);
+  assert.equal((await save({ score: 87, clipEnd: 20 })).recording?.clipEnd, 20);
+  assert.equal((await pull()).score, 91);
+  assert.equal((await save({ scoreHistory: [old, pc], clipEnd: 20 })).ok, true);
+  assert.deepEqual((await pull()).scoreHistory, [old, pc, phone]);
+  assert.equal((await save({ scoreHistory: [{ ...pc, score: 101 }] })).error, 'INVALID_RECORDING');
+  assert.equal((await save({ scoreHistory: [{ ...pc, ratedAt: 'invalid' }] })).error, 'INVALID_RECORDING');
+  assert.equal((await save({ scoreHistory: [pc, pc] })).error, 'INVALID_RECORDING');
+  assert.equal((await handler({ action: 'recordings:delete', ...account, id: recording.id })).ok, true);
+  assert.equal((await save({ scoreHistory: [old, pc] })).error, 'NOT_FOUND');
+});
+
 function loadFunction() {
   assert.ok(existsSync(functionPath), 'songRequestSync cloud function must exist');
   return require(functionPath);

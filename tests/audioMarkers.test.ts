@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  audioMarkerEnd, isAudioMarkerSpan, loadLegacyAudioMarkers, parseAudioMarkers,
+  audioMarkerEnd, isAudioMarkerSpan, loadLegacyAudioMarkers, parseAudioMarkers, snapAudioMarkerTime,
 } from '../src/components/SongRequest/audioMarkers.ts';
 
 test('reads legacy timestamp markers and round-trips a marker note and color', () => {
@@ -10,6 +10,19 @@ test('reads legacy timestamp markers and round-trips a marker note and color', (
 
   const edited = [{ ...markers[0], topic: '副歌入口', note: '这句进得太急了\n下次多留半拍', color: '#fda4af' }, markers[1]];
   assert.deepEqual(parseAudioMarkers(JSON.stringify(edited), 30), edited);
+});
+
+test('snaps to the nearest marker within eight screen pixels and preserves its exact source time', () => {
+  const targets = [
+    { time: 16.9927, displayTime: 12.9927 },
+    { time: 17.1, displayTime: 13.1 },
+  ];
+  assert.equal(snapAudioMarkerTime(16.95, 12.95, targets, 0.01), 16.9927);
+  assert.equal(snapAudioMarkerTime(17.08, 13.08, targets, 0.01), 17.1);
+  assert.equal(snapAudioMarkerTime(16.8, 12.8, targets, 0.01), 16.8);
+  // Zooming in narrows the source-time tolerance while keeping the same pixel radius.
+  assert.equal(snapAudioMarkerTime(16.95, 12.95, targets, 0.001), 16.95);
+  assert.equal(snapAudioMarkerTime(1, 1, [{ time: 0, displayTime: 0 }], 0.2), 0);
 });
 
 test('skips invalid times and preserves notes when a saved color is unavailable', () => {

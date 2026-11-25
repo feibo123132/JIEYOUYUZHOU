@@ -6,6 +6,12 @@ export interface AudioCut {
   end: number;
 }
 
+export interface RecordingRating {
+  id: string;
+  score: number;
+  ratedAt?: string;
+}
+
 export interface SongRecording {
   id: string;
   songId: string;
@@ -34,6 +40,7 @@ export interface SongRecording {
   markers?: AudioMarker[];
   /** 录音指数：70–100 整数，与匹配 / 合唱 / 狂扫 / 板凳指数共用同一套刻度；缺省表示这段没评。 */
   score?: number;
+  scoreHistory?: RecordingRating[];
   pendingSync?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -65,6 +72,43 @@ export const isRecordingScore = (value: unknown): value is number => (
 export const parseRecordingScoreInput = (value: string | number): number | null => {
   const number = typeof value === 'number' ? value : Number(value.trim());
   return isRecordingScore(number) ? number : null;
+};
+
+const orderRecordingRatings = (ratings: RecordingRating[]): RecordingRating[] => (
+  [...new Map(ratings.map(rating => [rating.id, rating])).values()].sort((left, right) =>
+    (left.ratedAt ?? '').localeCompare(right.ratedAt ?? '') || left.id.localeCompare(right.id))
+);
+
+const parseRecordingRatings = (value: unknown): RecordingRating[] => {
+  if (!Array.isArray(value)) return [];
+  return orderRecordingRatings(value.flatMap((item: Partial<RecordingRating> | null) => {
+    if (!item || typeof item.id !== 'string' || !/^[\w-]{1,80}$/.test(item.id) || !isRecordingScore(item.score)) return [];
+    if (item.ratedAt === undefined) return item.id === `legacy-${item.score}` ? [{ id: item.id, score: item.score }] : [];
+    if (typeof item.ratedAt !== 'string' || !Number.isFinite(Date.parse(item.ratedAt))) return [];
+    return [{ id: item.id, score: item.score, ratedAt: new Date(item.ratedAt).toISOString() }];
+  }));
+};
+
+export const getRecordingScoreHistory = ({ score, scoreHistory }: Pick<SongRecording, 'score' | 'scoreHistory'>): RecordingRating[] => {
+  if (scoreHistory?.length) return scoreHistory;
+  return isRecordingScore(score) ? [{ id: `legacy-${score}`, score }] : [];
+};
+
+export const appendRecordingRating = (recording: SongRecording, rating: RecordingRating): SongRecording => {
+  const scoreHistory = orderRecordingRatings([...getRecordingScoreHistory(recording), rating]);
+  return { ...recording, scoreHistory, score: scoreHistory[scoreHistory.length - 1]?.score };
+};
+
+export const mergeRecordingRatings = (preferred: SongRecording, other: SongRecording): SongRecording => {
+  const ratings = [...(other.scoreHistory ?? []), ...(preferred.scoreHistory ?? [])];
+  if (!ratings.length) return preferred;
+  for (const recording of [preferred, other]) {
+    if (!recording.scoreHistory?.length && !ratings.some(rating => rating.score === recording.score)) {
+      ratings.push(...getRecordingScoreHistory(recording));
+    }
+  }
+  const scoreHistory = orderRecordingRatings(ratings);
+  return { ...preferred, scoreHistory, score: scoreHistory[scoreHistory.length - 1]?.score };
 };
 
 /** 排序并合并重叠的删除段，同时裁到 [start, end] 内。 */
@@ -131,14 +175,16 @@ export const isValidSongRecording = (value: unknown): value is SongRecording => 
 export const parseSongRecordings = (value: unknown): SongRecording[] => {
   if (!Array.isArray(value)) return [];
   return value.filter(isValidSongRecording).map((item) => {
-    const { markers, gain, score, ...recording } = item;
+    const { markers, gain, score, scoreHistory, ...recording } = item;
+    const ratings = parseRecordingRatings(scoreHistory);
     const clipStart = Math.max(0, Math.min(item.clipStart, item.duration));
     const clipEnd = Math.max(clipStart + 0.05, Math.min(item.clipEnd, item.duration));
     return {
       ...recording,
       clipStart,
       clipEnd,
-      score: isRecordingScore(score) ? score : undefined,
+      score: ratings[ratings.length - 1]?.score ?? (isRecordingScore(score) ? score : undefined),
+      ...(ratings.length ? { scoreHistory: ratings } : {}),
       cuts: normalizeAudioCuts(item.cuts, clipStart, clipEnd),
       ...(isRecordingGain(gain, item.duration) ? { gain } : {}),
       ...(Array.isArray(markers) ? { markers: normalizeAudioMarkers(markers, item.duration) } : {}),
@@ -194,9 +240,10 @@ export const mergeSongRecordings = (local: SongRecording[], remote: SongRecordin
   const byId = new Map(local.map((item) => [item.id, item]));
   for (const item of remote) {
     const existing = byId.get(item.id);
-    if (!existing || item.updatedAt > existing.updatedAt) {
-      byId.set(item.id, { ...existing, ...item, localBlobId: existing?.localBlobId });
-    }
+    if (!existing) byId.set(item.id, item);
+    else if (item.updatedAt > existing.updatedAt) {
+      byId.set(item.id, mergeRecordingRatings({ ...existing, ...item, scoreHistory: item.scoreHistory, localBlobId: existing.localBlobId }, existing));
+    } else byId.set(item.id, mergeRecordingRatings(existing, item));
   }
   return [...byId.values()];
 };

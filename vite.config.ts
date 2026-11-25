@@ -12,6 +12,9 @@ export default defineConfig({
   build: {
     sourcemap: 'hidden',
   },
+  worker: {
+    format: 'es',
+  },
   plugins: [
     react({
       babel: {

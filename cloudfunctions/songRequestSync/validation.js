@@ -436,7 +436,25 @@ const validateRecording = (value) => {
   if (value.score !== undefined) {
     const raw = Number(value.score);
     if (!Number.isInteger(raw) || (raw !== 0 && (raw < 70 || raw > 100))) throw new Error('INVALID_RECORDING');
-    if (raw) score = raw;
+    score = raw;
+  }
+  let scoreHistory;
+  if (value.scoreHistory !== undefined) {
+    if (!Array.isArray(value.scoreHistory)) throw new Error('INVALID_RECORDING');
+    const ids = new Set();
+    scoreHistory = value.scoreHistory.map(rating => {
+      if (!rating || typeof rating.id !== 'string' || !/^[\w-]{1,80}$/.test(rating.id) || ids.has(rating.id)
+        || !Number.isInteger(rating.score) || rating.score < 70 || rating.score > 100) {
+        throw new Error('INVALID_RECORDING');
+      }
+      ids.add(rating.id);
+      if (rating.ratedAt === undefined) {
+        if (rating.id !== `legacy-${rating.score}`) throw new Error('INVALID_RECORDING');
+        return { id: rating.id, score: rating.score };
+      }
+      const ratedAt = new Date(cleanIsoTime(rating.ratedAt, 'INVALID_RECORDING')).toISOString();
+      return { id: rating.id, score: rating.score, ratedAt };
+    });
   }
   let markers;
   if (value.markers !== undefined) {
@@ -467,6 +485,7 @@ const validateRecording = (value) => {
     size: value.size, duration, clipStart, clipEnd, ...(cuts.length ? { cuts } : {}),
     ...(gain === undefined ? {} : { gain }),
     ...(score === undefined ? {} : { score }),
+    ...(scoreHistory === undefined ? {} : { scoreHistory }),
     ...(markers === undefined ? {} : { markers }), createdAt, updatedAt,
   };
 };

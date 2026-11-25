@@ -24,6 +24,24 @@ export interface AudioMarker {
 
 export const DEFAULT_AUDIO_MARKER_COLOR = AUDIO_MARKER_COLORS[0].value;
 
+/** Snap by screen distance while retaining the marker's exact source time. */
+export const snapAudioMarkerTime = (
+  time: number, displayTime: number, targets: Array<{ time: number; displayTime: number }>,
+  secondsPerPixel: number, radiusPixels = 8,
+): number => {
+  if (!(secondsPerPixel > 0)) return time;
+  let nearest = time;
+  let distance = secondsPerPixel * radiusPixels;
+  for (const target of targets) {
+    const candidateDistance = Math.abs(target.displayTime - displayTime);
+    if (candidateDistance <= distance) {
+      nearest = target.time;
+      distance = candidateDistance;
+    }
+  }
+  return nearest;
+};
+
 /** 标记覆盖的终点：点标记就是自身位置。 */
 export const audioMarkerEnd = (marker: Pick<AudioMarker, 'time' | 'end'>) => marker.end ?? marker.time;
 export const isAudioMarkerSpan = (marker: Pick<AudioMarker, 'time' | 'end'>) => (

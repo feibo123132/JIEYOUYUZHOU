@@ -639,6 +639,7 @@ export const mapSongRecordingError = (error: unknown) => {
   if (code === 'RECORDING_MARKER_SPAN_UNSUPPORTED') return '片段评论的区间还没上云（云端是旧版）。本机已保存，更新云函数后点「重试同步」即可。';
   if (code === 'RECORDING_GAIN_UNSUPPORTED') return '增益已保存在本机。云端更新后可点「重试同步」。';
   if (code === 'RECORDING_SCORE_UNSUPPORTED') return '录音指数已保存在本机。云端更新后可点「重试同步」。';
+  if (code === 'RECORDING_SCORE_HISTORY_UNSUPPORTED') return '评分历史已记在本机。云端更新后可点「重试同步」。';
   if (code === 'PAYLOAD_TOO_LARGE') return '录音文件过大，请换更小的文件或先压缩。';
   if (code === 'RECORDING_LIMIT_REACHED') return `云端最多保存 ${RECORDING_CLOUD_LIMIT} 段录音，先删掉一些旧录音再上传。`;
   if (code === 'RECORDING_STORAGE_FULL') return '云端录音元数据已经满了（条数未必到顶），先删掉一些旧录音再上传。';

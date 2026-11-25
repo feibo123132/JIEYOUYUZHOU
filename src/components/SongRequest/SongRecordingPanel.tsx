@@ -1,12 +1,13 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, Loader2, Mic2, Pause, Play, RefreshCw, Scissors, Trash2 } from 'lucide-react';
+import { Download, Loader2, Mic2, Pause, Play, RefreshCw, Scissors, Trash2, Waves } from 'lucide-react';
 import type { Song } from './songCatalog';
 import type { SongRecordSession } from './songRecords';
 import { getMatchQuality } from './songRecords';
 import {
-  deleteRecordingBlob, getRecordingBlob, isRecordingScore, keptDuration, loadRecordingCache, normalizeAudioCuts,
-  parseSongRecordings, putRecordingBlob, RECORDING_CLOUD_LIMIT, RECORDING_MAX_BYTES, resolveKeptSegments, saveRecordingCache,
+  appendRecordingRating, deleteRecordingBlob, getRecordingBlob, getRecordingScoreHistory, isRecordingScore, keptDuration,
+  loadRecordingCache, mergeRecordingRatings, normalizeAudioCuts, parseSongRecordings, putRecordingBlob, RECORDING_CLOUD_LIMIT,
+  RECORDING_MAX_BYTES, resolveKeptSegments, saveRecordingCache,
   type AudioCut, type SongRecording,
 } from './songRecordings';
 import {
@@ -15,6 +16,7 @@ import {
 } from './songRequestCloud';
 import { decodeAudioBlob, downloadBlob, encodeAudioClipToWav, formatDuration, formatFileSize as formatRecordingSize, getAudioContext } from './audioClipping';
 import AudioTrimDialog from './AudioTrimDialog';
+import type { VocalRecordingSource } from './VocalSeparationDialog';
 import { loadLegacyAudioMarkers, type AudioMarker } from './audioMarkers';
 import { hasRecordingGain, sameRecordingGain, scheduleAudioGain, type RecordingGain } from './audioGain';
 import { buildPlaybackPeaks, joinedPosition, playbackDuration, probePlayback, slicePlayback, type RecordingWaveform } from './recordingPlayback';
@@ -37,6 +39,7 @@ interface SongRecordingsProps {
   onPlayingChange?: (playing: boolean) => void;
   showWaveform?: boolean;
   onWaveformChange?: (waveform: RecordingWaveform | null) => void;
+  onSeparateRecording: (source: VocalRecordingSource) => void;
   /** 裁剪弹窗里点「录音榜」：评分已经落库，这里只需通知页面跳过去。 */
   onOpenRecordingBoard?: () => void;
 }
@@ -93,13 +96,14 @@ const readAudioDuration = (file: File): Promise<number> => new Promise((resolve,
 });
 
 const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
-  song, session, canManage, onCountChange, onPlayingChange, showWaveform, onWaveformChange, onOpenRecordingBoard,
+  song, session, canManage, onCountChange, onPlayingChange, showWaveform, onWaveformChange, onSeparateRecording, onOpenRecordingBoard,
 }, ref) => {
   const [recordings, setRecordings] = useState<SongRecording[]>(() => loadRecordingCache(window.localStorage, session?.alias ?? null));
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const [expandedScoreHistory, setExpandedScoreHistory] = useState<string | null>(null);
   const [selectedRecordingId, setSelectedRecordingId] = useState<string | null>(null);
   const [trimming, setTrimming] = useState<{ recording: SongRecording; buffer: AudioBuffer } | null>(null);
   const [trimMinimized, setTrimMinimized] = useState(false);
@@ -163,7 +167,10 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
           for (const item of remote) {
             const local = byId.get(item.id);
             // 本机还有没同步出去的改动时先保住本机版本，避免刚裁好的区间被云端旧值盖掉。
-            byId.set(item.id, local?.pendingSync ? { ...item, ...local } : { ...item, localBlobId: local?.localBlobId });
+            const preferred = local?.pendingSync
+              ? { ...item, ...local, scoreHistory: local.scoreHistory }
+              : { ...item, localBlobId: local?.localBlobId };
+            byId.set(item.id, local ? mergeRecordingRatings(preferred, local.pendingSync ? item : local) : preferred);
           }
           const merged = [...byId.values()];
           recordingsRef.current = merged;
@@ -221,9 +228,9 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
       }
       let latest = recordingsRef.current.find((item) => item.id === id);
       while (latest) {
-        // 录音指数跟着录音一起上云：没有分就显式送 0，云端按「这段没评」处理，
-        // 这样清空评分也能同步出去（省略字段的含义是「本次客户端没带这个信息」）。
         const payload: SongRecording = { ...latest, fileID, pendingSync: false, score: latest.score ?? 0 };
+        // 老云函数会忽略评分历史。让支持历史的版本从历史推导当前分，避免旧版本覆盖云端原分。
+        if (payload.scoreHistory?.length) delete payload.score;
         const remote = parseSongRecordings([await saveCloudSongRecording(credentials, payload)])[0];
         const current = recordingsRef.current.find((item) => item.id === id);
         // 窗口可以连续保存。上一笔同步完成时，继续提交保存期间产生的新版本。
@@ -245,7 +252,13 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
         if (payload.gain !== undefined && !sameRecordingGain(payload.gain, remote?.gain)) {
           throw new Error('RECORDING_GAIN_UNSUPPORTED');
         }
-        if ((isRecordingScore(payload.score) ? payload.score : null) !== (remote?.score ?? null)) {
+        if (payload.scoreHistory?.length) {
+          const remoteRatings = new Map(remote?.scoreHistory?.map(rating => [rating.id, rating]));
+          if (payload.scoreHistory.some(rating => {
+            const saved = remoteRatings.get(rating.id);
+            return saved?.score !== rating.score || saved?.ratedAt !== rating.ratedAt;
+          })) throw new Error('RECORDING_SCORE_HISTORY_UNSUPPORTED');
+        } else if (!remote?.scoreHistory?.length && (isRecordingScore(payload.score) ? payload.score : null) !== (remote?.score ?? null)) {
           throw new Error('RECORDING_SCORE_UNSUPPORTED');
         }
         const synced: SongRecording = remote ? { ...remote, localBlobId: latest.localBlobId } : payload;
@@ -713,36 +726,50 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
     return savedLocally;
   };
 
-  /**
-   * 录音指数落在录音本身：本机立刻写入并缓存，再异步推给云端（云端没更新就先留在本机待同步）。
-   * null 表示清空评分。
-   */
-  const rateRecording = useCallback((id: string, score: number | null) => {
-    if (!sessionRef.current) return false;
+  const rateRecording = useCallback((id: string, score: number) => {
+    if (!sessionRef.current || !isRecordingScore(score)) return false;
     const latest = recordingsRef.current.find((item) => item.id === id);
-    if (!latest || (isRecordingScore(latest.score) ? latest.score : null) === score) return false;
+    if (!latest) return false;
+    const ratedAt = new Date().toISOString();
     const updated: SongRecording = {
-      ...latest,
-      // 清空时写成 undefined：落缓存时这个键会自然消失，云端按「送 0」处理成没评。
-      score: score ?? undefined,
+      ...appendRecordingRating(latest, { id: crypto.randomUUID(), score, ratedAt }),
       pendingSync: true,
-      updatedAt: new Date().toISOString(),
+      updatedAt: ratedAt,
     };
     const savedLocally = commitWith((items) => items.map((item) => (item.id === id ? updated : item)));
-    setMessage(score === null ? '已清空录音指数。' : `录音指数已记 ${score}。`);
+    if (savedLocally) setMessage(`已记录评分 ${score}。`);
     void syncRecording(id);
     return savedLocally;
   }, [commitWith, syncRecording]);
 
+  const getRecordingClip = async (recording: SongRecording) => {
+    const segments = resolveKeptSegments(recording.clipStart, recording.clipEnd, recording.cuts);
+    if (!segments.length) return null;
+    const buffer = await getPlaybackBuffer(recording);
+    return { blob: encodeAudioClipToWav(buffer, segments, recording.gain), segmentCount: segments.length };
+  };
+
+  const openVocalSeparation = (recording: SongRecording) => {
+    stopPlayback();
+    onSeparateRecording({
+      name: `${song.title} - ${recording.title}`,
+      load: async () => {
+        const clip = await getRecordingClip(recording).catch(() => {
+          throw new Error('无法读取这段录音，请检查网络后重试。');
+        });
+        if (!clip || clip.blob.size <= 44) throw new Error('这段录音没有保留可分离的音频。');
+        return clip.blob;
+      },
+    });
+  };
+
   const exportClip = async (recording: SongRecording) => {
     setBusy('正在导出裁剪片段…');
     try {
-      const buffer = await loadBuffer(recording);
-      const segments = resolveKeptSegments(recording.clipStart, recording.clipEnd, recording.cuts);
-      if (!segments.length) { setMessage('没有可导出的片段，请检查删除段是否覆盖了全部内容。'); return; }
-      const blob = encodeAudioClipToWav(buffer, segments, recording.gain);
-      downloadBlob(blob, `${song.title} - ${recording.title}（裁剪）.wav`);
-      setMessage(`已导出 WAV（${segments.length} 段拼接）；原文件仍完整保留。`);
+      const clip = await getRecordingClip(recording);
+      if (!clip) { setMessage('没有可导出的片段，请检查删除段是否覆盖了全部内容。'); return; }
+      downloadBlob(clip.blob, `${song.title} - ${recording.title}（裁剪）.wav`);
+      setMessage(`已导出 WAV（${clip.segmentCount} 段拼接）；原文件仍完整保留。`);
     } catch (error) {
       setMessage(mapSongRecordingError(error));
     } finally {
@@ -846,10 +873,13 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
           const kept = keptDuration(recording.clipStart, recording.clipEnd, cuts);
           const trimmed = recording.clipStart > 0.01 || recording.clipEnd < recording.duration - 0.01 || cuts.length > 0;
           const scoreQuality = isRecordingScore(recording.score) ? getMatchQuality(recording.score) : null;
+          const ratings = getRecordingScoreHistory(recording);
+          const showRatings = expandedScoreHistory === recording.id && ratings.length > 0;
+          const historyId = `rating-history-${recording.id}`;
           return (
             <div key={recording.id} className="relative isolate rounded-xl border border-white/8 bg-black/25 p-3">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
+              <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 sm:flex-nowrap">
+                <div className="min-w-0 flex-1 basis-28 sm:basis-auto">
                   {canManage ? (
                     <button
                       type="button"
@@ -874,6 +904,11 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
                           <em className={`practice-quality ${scoreQuality.tone}`}>{scoreQuality.label}</em>
                           <span>录音指数</span>
                         </span>
+                        <button type="button" aria-expanded={showRatings} aria-controls={showRatings ? historyId : undefined}
+                          onClick={() => setExpandedScoreHistory(showRatings ? null : recording.id)}
+                          className="relative z-10 rounded-md px-1 py-0.5 font-semibold text-orange-100/65 hover:bg-orange-300/10 hover:text-orange-100">
+                          评分历史 {ratings.length} 次
+                        </button>
                       </>
                     )}
                     {trimmed && (
@@ -904,7 +939,7 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
                     )}
                   </div>
                 </div>
-                <div className="relative z-10 flex shrink-0 items-center gap-1">
+                <div className="relative z-10 ml-auto flex shrink-0 items-center gap-1">
                   <button type="button" onClick={() => void togglePlay(recording)} aria-label={isPlaying ? '停止播放' : '播放裁剪片段'} className={`grid h-8 w-8 place-items-center rounded-full transition ${isPlaying ? 'bg-emerald-300 text-black' : 'border border-white/10 text-white/65 hover:border-white/25 hover:text-white'}`}>
                     {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
                   </button>
@@ -912,6 +947,9 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
                     <>
                       <button type="button" onClick={() => void openTrim(recording)} aria-label="精细裁剪" title="精细裁剪" className="grid h-8 w-8 place-items-center rounded-full border border-white/10 text-white/65 transition hover:border-orange-200/40 hover:text-orange-100">
                         <Scissors className="h-3.5 w-3.5" />
+                      </button>
+                      <button type="button" onClick={() => openVocalSeparation(recording)} aria-label="人声分离" aria-haspopup="dialog" title="人声分离" className="grid h-8 w-8 place-items-center rounded-full border border-teal-200/25 bg-teal-950/70 text-teal-100 transition hover:border-teal-200/50 hover:bg-teal-900/70">
+                        <Waves className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                       <button type="button" onClick={() => void exportClip(recording)} aria-label="导出裁剪片段" title="导出裁剪片段（WAV）" className="grid h-8 w-8 place-items-center rounded-full border border-white/10 text-white/65 transition hover:border-white/25 hover:text-white">
                         <Download className="h-3.5 w-3.5" />
@@ -923,6 +961,17 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
                   )}
                 </div>
               </div>
+              {showRatings && <ol id={historyId} aria-label="录音评分历史" className="relative z-10 mt-2 max-h-44 space-y-1 overflow-y-auto rounded-lg border border-white/10 bg-black/40 p-2 text-xs">
+                {ratings.slice().reverse().map((rating, index) => (
+                  <li key={rating.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <strong className="min-w-6 font-mono tabular-nums text-orange-100">{rating.score}</strong>
+                    <span className="text-white/55">{rating.ratedAt
+                      ? <time dateTime={rating.ratedAt}>{new Date(rating.ratedAt).toLocaleString('zh-CN', { hour12: false })}</time>
+                      : '此前评分'}</span>
+                    {index === 0 && <span className="text-orange-200/75">当前</span>}
+                  </li>
+                ))}
+              </ol>}
             </div>
           );
         })}

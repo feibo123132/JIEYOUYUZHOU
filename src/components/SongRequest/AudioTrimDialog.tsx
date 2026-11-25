@@ -12,7 +12,7 @@ import {
 } from './audioGain';
 import {
   AUDIO_MARKER_COLORS, audioMarkerEnd, DEFAULT_AUDIO_MARKER_COLOR, isAudioMarkerSpan, MIN_AUDIO_MARKER_SPAN,
-  normalizeAudioMarkers, type AudioMarker,
+  normalizeAudioMarkers, snapAudioMarkerTime, type AudioMarker,
 } from './audioMarkers';
 import {
   isRecordingScore, parseRecordingScoreInput, RECORDING_SCORE_MAX, RECORDING_SCORE_MIN,
@@ -31,8 +31,8 @@ interface AudioTrimDialogProps {
   noteStorageKey: string;
   /** 这段录音已评过的录音指数（70–100），没评过就不传。 */
   initialScore?: number;
-  /** 录音指数落库：null 表示清空评分。会在失焦、回车、关闭或保存时提交。 */
-  onScoreChange?: (score: number | null) => void;
+  /** 确认保存时新增一笔评分，返回是否成功写入本机。 */
+  onScoreChange?: (score: number) => boolean;
   /** 点「录音榜」：先落库评分，再交给父级跳到录音榜（会卸载详情页，未保存的裁剪需要提醒）。 */
   onOpenRecordingBoard?: () => void;
   minimized: boolean;
@@ -168,27 +168,31 @@ const RecordingNote = ({ storageKey }: { storageKey: string }) => {
 
 /** 录音指数：70–100 打分 + 自动档次，和练习页四大指数同一套刻度，放在留言框左侧。 */
 const RecordingScoreField = ({
-  draft, quality, onChange, onCommit,
+  draft, quality, onChange, onCommit, canSave, saveLabel,
 }: {
   draft: string;
   quality: ReturnType<typeof getMatchQuality>;
   onChange: (value: string) => void;
   onCommit: () => void;
+  canSave: boolean;
+  saveLabel: string;
 }) => (
   <div className="flex shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.025] px-2 py-0.5 focus-within:border-orange-200/30">
     <span className="shrink-0 text-xs font-medium text-white/65">录音指数</span>
     <input
       type="number" inputMode="numeric" min={RECORDING_SCORE_MIN} max={RECORDING_SCORE_MAX} step={1}
       value={draft} placeholder="未评" aria-label={`录音指数（${RECORDING_SCORE_MIN}–${RECORDING_SCORE_MAX}）`}
-      title={`录音指数 ${RECORDING_SCORE_MIN}–${RECORDING_SCORE_MAX} 的整数，留空表示这段还没评`}
+      title={`输入 ${RECORDING_SCORE_MIN}–${RECORDING_SCORE_MAX} 的整数，点「保存评分」记录这次评分`}
       onChange={event => onChange(event.currentTarget.value)}
-      onBlur={onCommit}
-      onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } }}
       className="h-7 w-14 shrink-0 rounded-md border border-white/12 bg-black/40 px-1.5 text-right font-mono text-xs tabular-nums text-white outline-none placeholder:text-white/30 focus-visible:border-orange-200/45 focus-visible:ring-1 focus-visible:ring-orange-200/35"
     />
     <em title={quality ? `按录音指数换算：${quality.label}` : '还没评录音指数'} className={`practice-quality shrink-0 opacity-90 ${quality?.tone ?? 'white'}`}>
       {quality?.label ?? '—'}
     </em>
+    <button type="button" onClick={onCommit} disabled={!canSave} aria-live="polite"
+      className="shrink-0 rounded-md border border-orange-200/25 bg-orange-300/10 px-2 py-1 text-xs font-bold text-orange-100 transition hover:bg-orange-300/20 disabled:opacity-45">
+      {saveLabel}
+    </button>
   </div>
 );
 
@@ -357,19 +361,21 @@ const AudioTrimDialog = ({
     : editingStart;
   const [saveError, setSaveError] = useState('');
   const [saved, setSaved] = useState({ start, end, cuts, gain, markers, confirmed: false });
-  // 录音指数：输入框里留着原始文本（方便删空重打），失焦 / 回车 / 关闭 / 保存时再落库。
   const [scoreDraft, setScoreDraft] = useState(() => (isRecordingScore(initialScore) ? String(initialScore) : ''));
-  // 记住上一次真正提交的值：父组件的 trimming 是快照，不能拿 initialScore 判断「改回去没」。
-  const scoreCommittedRef = useRef<number | null>(isRecordingScore(initialScore) ? initialScore : null);
-  const scoreQuality = getMatchQuality(parseRecordingScoreInput(scoreDraft) ?? NaN);
-  const commitScore = useCallback(() => {
-    const next = parseRecordingScoreInput(scoreDraft);
-    // 越界或非整数直接回弹成合法值，避免把 101 这类输入存进去。
-    setScoreDraft(next === null ? '' : String(next));
-    if (next === scoreCommittedRef.current) return;
-    scoreCommittedRef.current = next;
-    onScoreChange?.(next);
-  }, [onScoreChange, scoreDraft]);
+  const [scoreStatus, setScoreStatus] = useState<'idle' | 'editing' | 'saved' | 'pending'>('idle');
+  const parsedScore = parseRecordingScoreInput(scoreDraft);
+  const scoreQuality = getMatchQuality(parsedScore ?? NaN);
+  const hasUnsavedScore = scoreStatus === 'editing' && parsedScore !== null;
+  const changeScore = (draft: string) => {
+    setScoreDraft(draft);
+    setScoreStatus('editing');
+  };
+  const saveScore = () => {
+    if (!hasUnsavedScore || !onScoreChange) return;
+    const savedLocally = onScoreChange(parsedScore);
+    setScoreDraft(String(parsedScore));
+    setScoreStatus(savedLocally ? 'saved' : 'pending');
+  };
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const markerEditorRef = useRef<HTMLDivElement | null>(null);
@@ -408,6 +414,14 @@ const AudioTrimDialog = ({
   const timeAtX = (x: number, width: number) => timeline.toSource(viewStart + (x / Math.max(1, width)) * viewSpan);
   const xAtTime = useCallback((time: number, width: number) => viewSpan > 0
     ? ((timeline.toDisplay(time) - viewStart) / viewSpan) * width : 0, [timeline, viewStart, viewSpan]);
+  const markerSnapTargets = useMemo(() => [...new Set(markers.flatMap(marker => [marker.time, audioMarkerEnd(marker)]))]
+    .filter(time => time >= start && time <= end && timeline.contains(time))
+    .map(time => ({ time, displayTime: timeline.toDisplay(time) })), [markers, timeline, start, end]);
+  const snapRangeTime = (time: number, width: number, displayStart = viewStart) => snapAudioMarkerTime(
+    time, timeline.toDisplay(time),
+    markerSnapTargets.filter(target => target.displayTime >= displayStart && target.displayTime <= displayStart + viewSpan),
+    viewSpan / Math.max(1, width),
+  );
 
   const visibleCuts = useMemo(() => normalizeAudioCuts(cuts, start, end), [cuts, start, end]);
   const retainedSegments = useMemo(() => resolveKeptSegments(start, end, cuts), [start, end, cuts]);
@@ -713,7 +727,8 @@ const AudioTrimDialog = ({
       // 先记录锚点，拖动生成选区；在增益模式下，单击可重选已有区域。
       if (mode === 'cut') setCutDraft(null);
       setGainError('');
-      dragRef.current = { mode: 'create', originX: x, originStart: time, originEnd: time, anchorTime: time };
+      const anchor = snapRangeTime(time, rect.width);
+      dragRef.current = { mode: 'create', originX: x, originStart: anchor, originEnd: anchor, anchorTime: anchor };
       tapRef.current = { time, moved: false, canRelocate: true };
       return;
     }
@@ -727,10 +742,11 @@ const AudioTrimDialog = ({
     if (dragMode === 'create' || dragMode === 'move') tapRef.current = { time, moved: false, canRelocate: true };
   };
 
-  const updateIntervalDraft = (anchor: number, time: number) => {
-    setIntervalDraft(time >= anchor
-      ? { start: anchor, end: Math.min(duration, Math.max(anchor + MIN_CLIP_SECONDS, time)) }
-      : { start: Math.max(0, time), end: Math.max(anchor, time + MIN_CLIP_SECONDS) });
+  const updateIntervalDraft = (anchor: number, time: number, width: number, displayStart = viewStart) => {
+    const target = snapRangeTime(time, width, displayStart);
+    setIntervalDraft(target >= anchor
+      ? { start: anchor, end: Math.min(duration, Math.max(anchor + MIN_CLIP_SECONDS, target)) }
+      : { start: Math.max(0, target), end: Math.max(anchor, target + MIN_CLIP_SECONDS) });
   };
 
   const extendCutAtEdge = (anchor: number, x: number, width: number) => {
@@ -740,7 +756,7 @@ const AudioTrimDialog = ({
     stopCutPan();
 
     if (!direction || (direction < 0 ? viewStart <= 0 : viewStart >= maxViewStart)) {
-      updateIntervalDraft(anchor, timeAtX(clamp(x, 0, width), width));
+      updateIntervalDraft(anchor, timeAtX(clamp(x, 0, width), width), width);
       return;
     }
 
@@ -752,13 +768,13 @@ const AudioTrimDialog = ({
       previousFrame = now;
       left = clamp(left + direction * viewSpan * CUT_PAN_SPANS_PER_SECOND * seconds, 0, maxViewStart);
       panViewTo(left);
-      updateIntervalDraft(anchor, timeline.toSource(left + edgeOffset));
+      updateIntervalDraft(anchor, timeline.toSource(left + edgeOffset), width, left);
       cutPanRef.current = left > 0 && left < maxViewStart
         ? { direction, frame: requestAnimationFrame(step) }
         : null;
     };
     cutPanRef.current = { direction, frame: requestAnimationFrame(step) };
-    updateIntervalDraft(anchor, timeline.toSource(left + edgeOffset));
+    updateIntervalDraft(anchor, timeline.toSource(left + edgeOffset), width, left);
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -781,7 +797,7 @@ const AudioTrimDialog = ({
         extendCutAtEdge(anchor, x, rect.width);
         return;
       }
-      const time = clamp(timeAtX(x, rect.width), 0, duration);
+      const time = snapRangeTime(clamp(timeAtX(x, rect.width), 0, duration), rect.width);
       // 首尾模式：从锚点拖出新范围
       const from = Math.max(0, Math.min(anchor, time));
       const to = Math.min(duration, Math.max(anchor, time));
@@ -791,9 +807,9 @@ const AudioTrimDialog = ({
     }
     const delta = timeAtX(x, rect.width) - drag.anchorTime;
     if (drag.mode === 'start') {
-      setStart(clamp(drag.originStart + delta, 0, end - MIN_CLIP_SECONDS));
+      setStart(clamp(snapRangeTime(drag.originStart + delta, rect.width), 0, end - MIN_CLIP_SECONDS));
     } else if (drag.mode === 'end') {
-      setEnd(clamp(drag.originEnd + delta, start + MIN_CLIP_SECONDS, duration));
+      setEnd(clamp(snapRangeTime(drag.originEnd + delta, rect.width), start + MIN_CLIP_SECONDS, duration));
     } else {
       const length = drag.originEnd - drag.originStart;
       const nextStart = clamp(drag.originStart + delta, 0, duration - length);
@@ -834,7 +850,9 @@ const AudioTrimDialog = ({
           const from = Math.max(start, current.start);
           const to = Math.min(end, current.end);
           if (to - from < 0.1) return null;
-          return { start: Math.max(start, Number(from.toFixed(2))), end: Math.min(end, Number(to.toFixed(2))) };
+          const preciseTime = (time: number) => markerSnapTargets.some(target => target.time === time)
+            ? time : Number(time.toFixed(3));
+          return { start: Math.max(start, preciseTime(from)), end: Math.min(end, preciseTime(to)) };
         });
       }
     }
@@ -1052,8 +1070,6 @@ const AudioTrimDialog = ({
     // Ctrl+S 与按钮共用：正在保存或没有可保留的片段时都不该再触发一次。
     if (saving || !canSave) return;
     stopPlayback();
-    // 录音指数跟裁剪一起落库：先提交评分，再交回裁剪结果。
-    commitScore();
     if (!onSave({
       start, end, cuts: visibleCuts,
       gain: sameRecordingGain(gain, saved.gain) ? undefined : gain,
@@ -1108,17 +1124,15 @@ const AudioTrimDialog = ({
   };
 
   const requestClose = useCallback(() => {
-    if ((dirty || markersChanged) && !window.confirm('这次编辑还没保存，确定放弃吗？')) return;
-    commitScore();
+    if ((dirty || markersChanged || hasUnsavedScore) && !window.confirm('这次编辑还没保存，确定放弃吗？')) return;
     onCancel();
-  }, [dirty, markersChanged, onCancel, commitScore]);
+  }, [dirty, hasUnsavedScore, markersChanged, onCancel]);
 
-  // 直达录音榜：评分先落库，再交给父级跳转。跳转会卸载详情页，未保存的裁剪只能丢，所以先问一声。
+  // 跳到录音榜会卸载详情页，先确认要放弃未保存的内容。
   const openRecordingBoard = useCallback(() => {
-    commitScore();
-    if ((dirty || markersChanged) && !window.confirm('去录音榜会关掉这次裁剪，未保存的裁剪改动会丢失（录音指数已经存下）。继续吗？')) return;
+    if ((dirty || markersChanged || hasUnsavedScore) && !window.confirm('去录音榜会关闭编辑器，未保存的改动会丢失。继续吗？')) return;
     onOpenRecordingBoard?.();
-  }, [commitScore, dirty, markersChanged, onOpenRecordingBoard]);
+  }, [dirty, hasUnsavedScore, markersChanged, onOpenRecordingBoard]);
 
   const updateCut = useCallback((replacement?: AudioCut) => {
     commitEdit('cut', (base) => {
@@ -1244,7 +1258,8 @@ const AudioTrimDialog = ({
             </div>
             <h2 className="mt-1 truncate font-serif text-xl font-black text-white sm:text-2xl">{recordingTitle}</h2>
             <div className="mt-1 flex min-w-0 items-start gap-2">
-              <RecordingScoreField draft={scoreDraft} quality={scoreQuality} onChange={setScoreDraft} onCommit={commitScore} />
+              <RecordingScoreField draft={scoreDraft} quality={scoreQuality} onChange={changeScore} onCommit={saveScore}
+                canSave={hasUnsavedScore && Boolean(onScoreChange)} saveLabel={scoreStatus === 'saved' ? '已保存' : scoreStatus === 'pending' ? '待同步' : '保存评分'} />
               {onOpenRecordingBoard && (
                 <button
                   type="button" onClick={openRecordingBoard}

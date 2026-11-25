@@ -2514,7 +2514,19 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                 const { id, label, eyebrow, description, icon: Icon, tone } = sharedSlot && songShowcase === 'audience' ? AUDIENCE_DIRECTION : direction;
                 return (
                   <div key={direction.id} className="relative">
-                    <button type="button" onClick={() => sharedSlot ? openSongShowcase(songShowcase) : setActiveSection(id)}
+                    <button type="button" onClick={() => {
+                      if (sharedSlot) { openSongShowcase(songShowcase); return; }
+                      if (id === 'ranking') {
+                        setRankingView('personal');
+                        setPersonalRankingBoard('chorus');
+                        setPersonalRankingArtist(null);
+                        setPracticeRankingReturnSongId(null);
+                        setPersonalRankingPage(1);
+                        setPersonalRankingSelectMode(false);
+                        setSelectedPersonalRankingSongIds([]);
+                      }
+                      setActiveSection(id);
+                    }}
                       className={`group h-full min-h-48 w-full rounded-[2rem] border border-white/10 bg-gradient-to-br ${tone} p-7 text-left backdrop-blur-xl transition duration-300 hover:-translate-y-1 hover:border-white/25 sm:min-h-56 sm:p-9`}>
                       <div className="flex items-start justify-between"><span className="grid h-14 w-14 place-items-center rounded-2xl border border-white/15 bg-black/20"><Icon className="h-7 w-7" /></span>{!sharedSlot && <ChevronRight className="h-5 w-5 text-white/25 transition group-hover:translate-x-1 group-hover:text-white/70" />}</div>
                       <p className="mt-8 text-[10px] font-black tracking-[0.28em] text-white/35">{eyebrow}</p>

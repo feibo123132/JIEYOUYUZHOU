@@ -38,3 +38,6 @@ artifacts/*-deploy-*.zip
 
 # Local build verification output (vite build --outDir .build-check-xxx)
 .build-check-*/
+
+# Optional local copy of the vocal separation model
+/public/models/Kim_Vocal_2.onnx

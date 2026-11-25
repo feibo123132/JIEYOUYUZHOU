@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  collectRecordingScores, isRecordingScore, mergeSongRecordings, parseRecordingScoreInput, parseSongRecordings,
+  appendRecordingRating, collectRecordingScores, getRecordingScoreHistory, isRecordingScore, mergeSongRecordings, parseRecordingScoreInput, parseSongRecordings,
   RECORDING_CACHE_LIMIT, trimRecordingCache,
   type SongRecording,
 } from '../src/components/SongRequest/songRecordings.ts';
@@ -81,6 +81,29 @@ test('本机刚评的分不会被云端旧记录盖掉', () => {
   assert.equal(byId.get('a')?.score, 95);
   assert.equal(byId.get('a')?.localBlobId, 'blob-a');
   assert.equal(byId.get('b')?.score, 82);
+});
+
+test('重评保留已有分数和同分重评，录音榜只取每段最新分', () => {
+  const before = recording({ score: 97 });
+  assert.deepEqual(getRecordingScoreHistory(before), [{ id: 'legacy-97', score: 97 }]);
+  const first = { id: 'rating-one', score: 87, ratedAt: '2026-11-24T10:00:00.000Z' };
+  const second = { id: 'rating-two', score: 87, ratedAt: '2026-11-24T10:05:00.000Z' };
+  const rated = appendRecordingRating(appendRecordingRating(before, first), second);
+  assert.deepEqual(rated.scoreHistory, [{ id: 'legacy-97', score: 97 }, first, second]);
+  assert.equal(rated.score, 87);
+  assert.equal(collectRecordingScores([rated, recording({ id: 'rec-2', score: 90 })]).get('song-1')?.score, 90);
+  assert.deepEqual(parseSongRecordings([{ ...rated, score: 97 }])[0].scoreHistory, rated.scoreHistory);
+  assert.equal(parseSongRecordings([{ ...rated, score: 97 }])[0].score, 87);
+});
+
+test('设备合并保留两边的评分，同一个事件重试只计一次', () => {
+  const before = recording({ score: 87 });
+  const onPhone = appendRecordingRating(before, { id: 'phone', score: 94, ratedAt: '2026-11-24T11:01:00.000Z' });
+  const onPc = appendRecordingRating(before, { id: 'pc', score: 91, ratedAt: '2026-11-24T11:02:00.000Z' });
+  const [merged] = mergeSongRecordings([onPhone], [onPc]);
+  assert.deepEqual(merged.scoreHistory?.map(rating => rating.score), [87, 94, 91]);
+  assert.equal(merged.score, 91);
+  assert.deepEqual(mergeSongRecordings([merged], [onPc])[0].scoreHistory, merged.scoreHistory);
 });
 
 test('本机缓存裁剪：未同步的一条都不丢，其余留最新的', () => {

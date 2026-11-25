@@ -1,0 +1,2 @@
+patchedDependencies:
+  web-audio-separation@0.3.1: patches/web-audio-separation@0.3.1.patch

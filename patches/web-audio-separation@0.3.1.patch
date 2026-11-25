@@ -1,0 +1,48 @@
+diff --git a/dist/index.js b/dist/index.js
+index 63e30f120544f0c38cc09659b26f5bad47408a7e..61d69242af895e6b7e3566a659d39177f33fd2e0 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,4 +1,4 @@
+-import * as e from "onnxruntime-web";
++import * as e from "onnxruntime-web/webgpu";
+ //#region src/utils/stem_math.ts
+ function t(e) {
+ 	let t = 0;
+@@ -367,7 +367,7 @@ var l = 0, u = 1, d = 0, f = 3, p = class e {
+ 			executionProviders: this.executionProviders,
+ 			logSeverityLevel: this.logLevel === "debug" ? 0 : 3
+ 		}, n = e.env.versions.web;
+-		e.env.wasm.wasmPaths = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${n}/dist/`;
++		e.env.wasm.wasmPaths ??= `https://cdn.jsdelivr.net/npm/onnxruntime-web@${n}/dist/`;
+ 		let r = typeof crossOriginIsolated < "u" && crossOriginIsolated;
+ 		r && (e.env.wasm.numThreads = Math.min(navigator.hardwareConcurrency || 1, 4));
+ 		let i = typeof navigator < "u" && "gpu" in navigator;
+@@ -410,6 +410,16 @@ var l = 0, u = 1, d = 0, f = 3, p = class e {
+ 		let e = Math.floor((this.chunkSize - this.nFft) / this.hopLength) + 1;
+ 		this.debug(`Expected frames from chunk size: ${e}, Target: ${this.segmentSize}`);
+ 	}
++	// Use decoded PCM in a worker and keep each file's results local to this call.
++	async separatePrimaryStem(channels) {
++		const mix = await this.prepareMix(channels);
++		const peak = t(mix);
++		const input = await this.normalize(mix, this.normalizationThreshold, this.amplificationThreshold);
++		const source = n(await this.demix(input), peak);
++		this.reportProgress({ stage: a.WritingOutput, fraction: 0 });
++		const output = await this.normalize(source, this.normalizationThreshold, this.amplificationThreshold);
++		return s.saveAudioFile(output, this.sampleRate, this.primaryStemName);
++	}
+ 	async separate(e, i) {
+ 		this.audioFilePath = e, this.debug(`Loading audio file ${e}...`);
+ 		let o = await s.loadAudioFile(e, this.sampleRate);
+diff --git a/dist/separator/architectures/mdx_separator.d.ts b/dist/separator/architectures/mdx_separator.d.ts
+index 84fff05af9b3364672a4f6692ae9b7fd408d0a88..00af1669658e67eab3454514bfc4f33609f42961 100644
+--- a/dist/separator/architectures/mdx_separator.d.ts
++++ b/dist/separator/architectures/mdx_separator.d.ts
+@@ -43,6 +43,7 @@ export declare class MDXSeparator extends CommonSeparator {
+     private downloadModel;
+     private fetchModelWithCache;
+     private initializeModelSettings;
++    separatePrimaryStem(channels: Float32Array[]): Promise<Blob>;
+     separate(audioFilePath: string, customOutputNames?: Record<string, string>): Promise<string[]>;
+     prepareMix(audioData: Float32Array[]): Promise<Float32Array[]>;
+     normalize(wave: Float32Array[], maxPeak?: number, minPeak?: number): Promise<Float32Array[]>;
