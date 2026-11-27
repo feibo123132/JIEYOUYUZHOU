@@ -23,12 +23,15 @@ export interface AudioMarker {
   falsettoScore?: number | null;
   /** 片段评论的假音指数（百分制）。null 表示明确移除评分。 */
   falsettoScore100?: number | null;
+  /** 片段评论的佳片指数。null 表示明确移除评分。 */
+  highlightScore?: number | null;
   note: string;
   color: typeof AUDIO_MARKER_COLORS[number]['value'];
 }
 
 export const DEFAULT_AUDIO_MARKER_COLOR = AUDIO_MARKER_COLORS[0].value;
-export const FALSETTO_SCORE_MAX = 100;
+export const SEGMENT_SCORE_MAX = 100;
+export const HIGHLIGHT_SCORE_MIN = 80;
 
 const FALSETTO_QUALITIES = [
   { min: 90, label: '夯爆了', color: '#fdba74' },
@@ -39,12 +42,25 @@ const FALSETTO_QUALITIES = [
   { min: 0, label: '拉完了', color: '#ef4444' },
 ] as const;
 
+const HIGHLIGHT_QUALITIES = [
+  { min: 96, label: '传奇', color: '#fdba74' },
+  { min: 90, label: '稀有', color: '#c4b5fd' },
+  { min: 85, label: '良好', color: '#7dd3fc' },
+  { min: HIGHLIGHT_SCORE_MIN, label: '优秀', color: '#6ee7b7' },
+] as const;
+
 export const isFalsettoScore = (score: unknown): score is number => (
-  typeof score === 'number' && Number.isInteger(score) && score >= 0 && score <= FALSETTO_SCORE_MAX
+  typeof score === 'number' && Number.isInteger(score) && score >= 0 && score <= SEGMENT_SCORE_MAX
 );
 
 export const getFalsettoQuality = (score: unknown) => (
   isFalsettoScore(score) ? FALSETTO_QUALITIES.find(({ min }) => score >= min) : undefined
+);
+
+export const isHighlightScore = (score: unknown): score is number => isFalsettoScore(score) && score >= HIGHLIGHT_SCORE_MIN;
+
+export const getHighlightQuality = (score: unknown) => (
+  isHighlightScore(score) ? HIGHLIGHT_QUALITIES.find(({ min }) => score >= min) : undefined
 );
 
 const isLegacyFalsettoScore = (score: unknown): score is number => isFalsettoScore(score) && score >= 1 && score <= 10;
@@ -56,11 +72,15 @@ export const getMarkerFalsettoScore = (marker?: AudioMarker): number | null | un
   return isLegacyFalsettoScore(legacy) ? legacy * 10 : legacy === null ? null : undefined;
 };
 
-export const audioMarkerColor = (marker: AudioMarker) => getFalsettoQuality(getMarkerFalsettoScore(marker))?.color ?? marker.color;
+const getAudioMarkerQuality = (marker: AudioMarker) => (
+  getFalsettoQuality(getMarkerFalsettoScore(marker)) ?? getHighlightQuality(marker.highlightScore)
+);
+
+export const audioMarkerColor = (marker: AudioMarker) => getAudioMarkerQuality(marker)?.color ?? marker.color;
 
 export const getAudioMarkerTopic = (marker: AudioMarker): string => {
   if (marker.topic === null) return '';
-  return marker.topic || getFalsettoQuality(getMarkerFalsettoScore(marker))?.label || '';
+  return marker.topic || getAudioMarkerQuality(marker)?.label || '';
 };
 
 /** Snap by screen distance while retaining the marker's exact source time. */
@@ -101,6 +121,7 @@ export const normalizeAudioMarkers = (entries: unknown, duration: number): Audio
       && rawEnd - time >= MIN_AUDIO_MARKER_SPAN && rawEnd <= duration ? rawEnd : undefined;
     const score100 = details?.falsettoScore100;
     const legacyScore = details?.falsettoScore;
+    const highlightScore = details?.highlightScore;
     const score = score100 === null || isFalsettoScore(score100) ? { falsettoScore100: score100 }
       : legacyScore === null || isLegacyFalsettoScore(legacyScore) ? { falsettoScore: legacyScore } : {};
     markers.set(time, {
@@ -108,6 +129,7 @@ export const normalizeAudioMarkers = (entries: unknown, duration: number): Audio
       ...(end === undefined ? {} : { end }),
       ...(details?.topic === null || typeof details?.topic === 'string' ? { topic: details.topic } : {}),
       ...(end === undefined ? {} : score),
+      ...(end !== undefined && (highlightScore === null || isHighlightScore(highlightScore)) ? { highlightScore } : {}),
       note: typeof details?.note === 'string' ? details.note : '',
       color: AUDIO_MARKER_COLORS.find(option => option.value === details?.color)?.value ?? DEFAULT_AUDIO_MARKER_COLOR,
     });

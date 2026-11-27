@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import {
-  ArrowLeft, ArrowLeftRight, ArrowUpDown, CalendarDays, Check, ChevronLeft, ChevronRight, Disc3, Eye, Guitar,
+  ArrowLeft, ArrowLeftRight, ArrowUpDown, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Disc3, Eye, Guitar,
   GripVertical, Library, ListMusic, ListOrdered, LogIn, LogOut, Menu, Mic2, PenLine, Play, Plus, RotateCcw, Search, SlidersHorizontal, Sparkles, Target, Trash2, Trophy, Upload, UserRound, X,
 } from 'lucide-react';
 import useAppStore from '../../store/appStore';
@@ -10,7 +10,7 @@ import {
   getPersonalRankingPodiumSize, getRankingMedalTone, getSongSubtitle, incrementSongVote, isFeaturedSongManager,
   insertCatalogArtist, insertCatalogSong, loadEditableCatalog, loadRoadshowSingCounts, loadSungVoteCounts, loadVoteCounts, rankArtistsByVotes, rankSongsByVotes,
   moveCatalogArtist, moveCatalogSong, removeCatalogArtist, removeCatalogSong, saveEditableCatalog, saveRoadshowSingCounts, saveSungVoteCounts, saveVoteCounts,
-  orderPersonalRankingItems, paginateRankingItems, shuffleSongs, sortCatalogByMatchScore, togglePersonalRankingReverse,
+  orderPersonalRankingItems, paginateRankingItems, RECORDING_BOARD_LABELS, shuffleSongs, sortCatalogByMatchScore, togglePersonalRankingReverse,
   updateCatalogSong, upgradeEditableCatalog,
   type EditableCatalog, type PracticeBoard, type RankingDisplayMode, type VoteCounts, type VoteRequesters,
 } from './songRequest';
@@ -29,10 +29,10 @@ import RoadshowPanel, { type RoadshowEditorTab } from './RoadshowPanel';
 import SongDetailPanel from './SongDetailPanel';
 import type { RecordingTrimTarget } from './SongRecordingPanel';
 import { formatMarkerTime } from './audioClipping';
-import { FALSETTO_SCORE_MAX, getFalsettoQuality } from './audioMarkers';
+import { getFalsettoQuality, getHighlightQuality, getMarkerFalsettoScore, SEGMENT_SCORE_MAX } from './audioMarkers';
 import {
-  collectFalsettoScores, collectRecordingScores, isRecordingScore, loadRecordingCache, mergeSongRecordings, parseSongRecordings,
-  type FalsettoRankingScore, type SongRecording,
+  collectRecordingScores, collectSegmentScores, isRecordingScore, loadRecordingCache, mergeSongRecordings, parseSongRecordings,
+  type SegmentRankingScore, type SongRecording,
 } from './songRecordings';
 import SongRequestEntryDialog from './SongRequestEntryDialog';
 import ListeningGamePage from './ListeningGamePage';
@@ -131,7 +131,7 @@ type PersonalRankingRow = {
   recordingCount?: number;
   /** 这首歌每段已评录音的分（降序），榜上只显示最高分，其余用作悬停明细。 */
   recordingScores?: number[];
-  falsettoScores?: FalsettoRankingScore[];
+  segmentScores?: SegmentRankingScore[];
 } & { originalRank: number };
 
 /** 排序前的行（还没拿到名次）；catalogIndex 只用来在分数相同时保持歌单顺序。 */
@@ -287,6 +287,8 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
   const [personalRankingArtist, setPersonalRankingArtist] = useState<string | null>(null);
   const [personalRankingMode, setPersonalRankingMode] = useState<RankingDisplayMode>('normal');
   const [personalRankingBoard, setPersonalRankingBoard] = useState<PracticeBoard>('practice');
+  const isSegmentBoard = personalRankingBoard === 'falsetto' || personalRankingBoard === 'highlight';
+  const getSegmentQuality = personalRankingBoard === 'highlight' ? getHighlightQuality : getFalsettoQuality;
   // 录音库：本机缓存与云端合并后的全部录音，「有录音的歌曲」「录音榜分数」都由它派生。
   const [recordingLibrary, setRecordingLibrary] = useState<SongRecording[]>([]);
   // 有录音已上云的歌曲：榜单里的 🎤 徽章与「只看有录音的歌」筛选都看这一份。
@@ -296,7 +298,9 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
   );
   // 录音榜的数据源：每首歌取所有录音里最高的录音指数，并记住已评过几段（各段分数留作悬停明细）。
   const recordingScoresBySong = useMemo(() => collectRecordingScores(recordingLibrary), [recordingLibrary]);
-  const falsettoScoresBySong = useMemo(() => collectFalsettoScores(recordingLibrary), [recordingLibrary]);
+  const segmentScoresBySong = useMemo(() => collectSegmentScores(
+    recordingLibrary, personalRankingBoard === 'highlight' ? marker => marker.highlightScore : getMarkerFalsettoScore,
+  ), [recordingLibrary, personalRankingBoard]);
   // 每首歌一共录了几段（没评分的那段也算），录音榜里显示「录音 N 段」。
   const recordingCountBySong = useMemo(() => {
     const map = new Map<string, number>();
@@ -310,9 +314,9 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
   const [practiceRankingReturnSongId, setPracticeRankingReturnSongId] = useState<string | null>(null);
   const [recordingRankingReturn, setRecordingRankingReturn] = useState<RecordingRankingReturn | null>(null);
   const [personalRankingPage, setPersonalRankingPage] = useState(1);
+  const [expandedSegmentSongId, setExpandedSegmentSongId] = useState<string | null>(null);
   const [personalRankingSelectMode, setPersonalRankingSelectMode] = useState(false);
   const [selectedPersonalRankingSongIds, setSelectedPersonalRankingSongIds] = useState<string[]>([]);
-  const [rankingArtistQuery, setRankingArtistQuery] = useState('');
   const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
   const [selectedSong, setSelectedSong] = useState<Song | null>(null);
   const [recordingTrimTarget, setRecordingTrimTarget] = useState<RecordingTrimTarget | null>(null);
@@ -962,21 +966,21 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
     }
     return map;
   }, [songRecords]);
-  const falsettoSongs = useMemo(() => {
+  const segmentSongs = useMemo(() => {
     const songs = new Map(catalogSongs.map(song => [song.id, song]));
     for (const recording of recordingLibrary) {
-      if (falsettoScoresBySong.has(recording.songId) && !songs.has(recording.songId)) {
+      if (segmentScoresBySong.has(recording.songId) && !songs.has(recording.songId)) {
         songs.set(recording.songId, { id: recording.songId, title: recording.songTitle, artist: recording.songArtist, category: '录音', featured: false });
       }
     }
-    return [...songs.values()].filter(song => falsettoScoresBySong.has(song.id));
-  }, [catalogSongs, recordingLibrary, falsettoScoresBySong]);
+    return [...songs.values()].filter(song => segmentScoresBySong.has(song.id));
+  }, [catalogSongs, recordingLibrary, segmentScoresBySong]);
   const visiblePersonalRanking = useMemo<PersonalRankingRow[]>(() => {
-    if (personalRankingBoard === 'falsetto') {
-      const rows = falsettoSongs
+    if (isSegmentBoard) {
+      const rows = segmentSongs
         .filter(song => !personalRankingArtist || song.artist === personalRankingArtist)
-        .map(song => ({ song, score: 0, falsettoScores: falsettoScoresBySong.get(song.id)! }))
-        .sort((left, right) => right.falsettoScores[0].score - left.falsettoScores[0].score);
+        .map(song => ({ song, score: 0, segmentScores: segmentScoresBySong.get(song.id)! }))
+        .sort((left, right) => right.segmentScores[0].score - left.segmentScores[0].score);
       return orderPersonalRankingItems(rows, personalRankingMode);
     }
     // 点亮「只看有录音的歌」时，有录音却没评过分的歌也要占一行：有分的按分排，没分的自动靠后。
@@ -1033,11 +1037,13 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
           : base.filter((item) => allowUnscored || item.score > 0);
     return orderPersonalRankingItems(ranked, personalRankingMode);
   }, [personalRanking, personalRankingArtist, personalRankingMode, personalRankingBoard, personalRankingRecordingsOnly,
-    uploadedRecordingSongIds, catalogSongs, recordingScoresBySong, recordingCountBySong, practiceCountBySong, falsettoSongs, falsettoScoresBySong]);
+    uploadedRecordingSongIds, catalogSongs, recordingScoresBySong, recordingCountBySong, practiceCountBySong, isSegmentBoard, segmentSongs, segmentScoresBySong]);
   const paginatedPersonalRanking = useMemo(
     () => paginateRankingItems(visiblePersonalRanking, personalRankingPage, PERSONAL_RANKING_PAGE_SIZE),
     [personalRankingPage, visiblePersonalRanking],
   );
+  const canScrollPersonalRanking = isSegmentBoard
+    || paginatedPersonalRanking.items.length > PERSONAL_RANKING_SCROLL_THRESHOLD;
   const selectedPersonalRankingSongs = useMemo(() => {
     if (!selectedPersonalRankingSongIds.length) return [];
     const selectedIds = new Set(selectedPersonalRankingSongIds);
@@ -1048,6 +1054,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
 
   useEffect(() => {
     setPersonalRankingPage(1);
+    setExpandedSegmentSongId(null);
     setPersonalRankingSelectMode(false);
     setSelectedPersonalRankingSongIds([]);
   }, [personalRankingArtist, personalRankingMode, personalRankingBoard, personalRankingRecordingsOnly]);
@@ -1060,14 +1067,8 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
     ? catalogSongs.filter((song) => song.artist === personalRankingArtist).length
     : 0;
   const personalRankingPodiumSize = getPersonalRankingPodiumSize(personalRankingArtist ? artistSongCount : null);
-  const personalRankingArtists = useMemo(() => {
-    const needle = rankingArtistQuery.trim().toLowerCase();
-    const isFalsettoBoard = personalRankingBoard === 'falsetto';
-    return groupSongsByArtist(isFalsettoBoard ? falsettoSongs : catalogSongs).filter(({ songs }) => isFalsettoBoard || songs.length >= 2).filter(({ artist, songs }) => (
-      !needle || artist.toLowerCase().includes(needle)
-        || songs.some((song) => song.title.toLowerCase().includes(needle))
-    ));
-  }, [catalogSongs, falsettoSongs, personalRankingBoard, rankingArtistQuery]);
+  const personalRankingArtists = useMemo(() => groupSongsByArtist(isSegmentBoard ? segmentSongs : catalogSongs)
+    .filter(({ songs }) => isSegmentBoard || songs.length >= 2), [catalogSongs, isSegmentBoard, segmentSongs]);
   const artistGroups = useMemo(() => {
     const grouped = new Map(groupSongsByArtist(catalogSongs).map((group) => [group.artist, group.songs]));
     const needle = query.trim().toLowerCase();
@@ -1229,7 +1230,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
     setRecordingTrimTarget(trimTarget);
     setSelectedSong(song);
   };
-  const openFalsettoRating = (song: Song, rating: FalsettoRankingScore) => {
+  const openSegmentRating = (song: Song, rating: SegmentRankingScore) => {
     const recording = recordingLibrary.find(item => item.id === rating.recordingId);
     if (recording) openSongDetail(song, { recording, markerTime: rating.start });
   };
@@ -1749,11 +1750,11 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
 
   // 切到录音相关榜单时重读本机缓存，让刚保存的评分立刻可见。
   useEffect(() => {
-    if ((personalRankingBoard !== 'recording' && personalRankingBoard !== 'falsetto') || !songRecordSession) return;
+    if ((personalRankingBoard !== 'recording' && !isSegmentBoard) || !songRecordSession) return;
     const merged = mergeSongRecordings(loadRecordingCache(window.localStorage, songRecordSession.alias), recordingSnapshotRef.current);
     recordingSnapshotRef.current = merged;
     setRecordingLibrary(merged);
-  }, [personalRankingBoard, songRecordSession]);
+  }, [isSegmentBoard, personalRankingBoard, songRecordSession]);
 
   useEffect(() => {
     if (visibleRankingView !== 'personal') {
@@ -2343,7 +2344,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
   );
 
   const sectionTitle = activeSection === 'quiz' ? '听歌识曲' : activeSection === 'audience' ? AUDIENCE_DIRECTION.label : HUB_DIRECTIONS.find((item) => item.id === activeSection)?.label;
-  const personalBoardNoun = { practice: '练习', chorus: '合唱', strum: '狂扫', stool: '板凳', recording: '录音', falsetto: '假音' }[personalRankingBoard];
+  const personalBoardNoun = { practice: '练习', chorus: '合唱', strum: '狂扫', stool: '板凳', recording: '录音', falsetto: '假音', highlight: '佳片' }[personalRankingBoard];
   const personalBoardLabel = `${personalBoardNoun}榜`;
   const rankingHeading = visibleRankingView === 'requests'
     ? '点歌榜'
@@ -2735,10 +2736,10 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                       {visiblePersonalRanking.length ? (
                       <ol
                         key={`practice-ranking-${personalRankingBoard}-${personalRankingMode}-${personalRankingRecordingsOnly}-${paginatedPersonalRanking.page}`}
-                        tabIndex={paginatedPersonalRanking.items.length > PERSONAL_RANKING_SCROLL_THRESHOLD ? 0 : undefined}
-                        aria-label={paginatedPersonalRanking.items.length > PERSONAL_RANKING_SCROLL_THRESHOLD ? `${personalRankingArtist ?? '总榜'}${personalBoardLabel}${personalRankingBoard !== 'practice' ? `按${personalBoardNoun}指数` : personalRankingReversed ? '倒序' : '按匹配指数'}排行，可上下滚动` : undefined}
-                        className={`space-y-3 ${paginatedPersonalRanking.items.length > PERSONAL_RANKING_SCROLL_THRESHOLD ? 'max-h-[42rem] overflow-y-auto overscroll-contain pr-2' : ''}`}
-                      >{paginatedPersonalRanking.items.map(({ song, score, chorusScore, strumScore, strumBpm, stoolScore, practiceCount, recordingScore, recordingCount, recordingScores, falsettoScores, originalRank }) => {
+                        tabIndex={canScrollPersonalRanking ? 0 : undefined}
+                        aria-label={canScrollPersonalRanking ? `${personalRankingArtist ?? '总榜'}${personalBoardLabel}${personalRankingBoard !== 'practice' ? `按${personalBoardNoun}指数` : personalRankingReversed ? '倒序' : '按匹配指数'}排行，可上下滚动` : undefined}
+                        className={`space-y-3 ${canScrollPersonalRanking ? 'min-h-0 max-h-[42rem] overflow-y-auto overscroll-contain pr-2' : ''}`}
+                      >{paginatedPersonalRanking.items.map(({ song, score, chorusScore, strumScore, strumBpm, stoolScore, practiceCount, recordingScore, recordingCount, recordingScores, segmentScores, originalRank }) => {
                       const quality = getMatchQuality(Math.round(score));
                       const chorusQuality = chorusScore ? getMatchQuality(chorusScore) : null;
                       const strumQuality = strumScore ? getMatchQuality(strumScore) : null;
@@ -2746,8 +2747,10 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                       const recordingQuality = recordingScore ? getMatchQuality(recordingScore) : null;
                       const isInLatestRoadshow = Boolean(latestRoadshow && prepareLatestRoadshowPerformanceSong([latestRoadshow], song).kind === 'duplicate');
                       const isSelectedForRoadshow = selectedPersonalRankingSongIds.includes(song.id);
+                      const segmentExpanded = expandedSegmentSongId === song.id;
+                      const segmentDetailsId = `segment-ratings-${encodeURIComponent(song.id)}`;
                       return (
-                        <li key={song.id} className={`flex items-center gap-4 rounded-2xl border p-4 transition ${falsettoScores ? 'flex-wrap' : ''} ${isSelectedForRoadshow ? 'border-orange-200/45 bg-orange-300/[.08] shadow-[0_0_18px_rgba(253,186,116,.08)]' : 'border-white/10 bg-white/[.035]'}`}>
+                        <li key={song.id} className={`flex items-center gap-4 rounded-2xl border p-4 transition ${segmentScores ? 'flex-wrap' : ''} ${isSelectedForRoadshow ? 'border-orange-200/45 bg-orange-300/[.08] shadow-[0_0_18px_rgba(253,186,116,.08)]' : 'border-white/10 bg-white/[.035]'}`}>
                           <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-full font-serif font-black ${RANKING_MEDAL_CLASSES[getRankingMedalTone(originalRank - 1, personalRankingPodiumSize)]}`}>{originalRank}</span>
                           <button type="button" disabled={!canOpenPracticeDetails} onClick={() => openPracticeSongDetail(song)} title={canOpenPracticeDetails ? '查看我的私人练习档案' : '登录本人私有空间后可查看详情'} className={`min-w-0 flex-1 text-left ${canOpenPracticeDetails ? '' : 'cursor-default'}`}>
                             <span className="flex min-w-0 items-center gap-2">
@@ -2758,8 +2761,8 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                                 </span>
                               )}
                             </span>
-                            <span className="block truncate text-xs text-white/40">{falsettoScores
-                              ? `${song.artist} · ${falsettoScores.length} 条评价`
+                            <span className="block truncate text-xs text-white/40">{segmentScores
+                              ? `${song.artist} · ${segmentScores.length} 条评价`
                               : canOpenPracticeDetails
                               ? personalRankingBoard === 'recording'
                                 ? `${song.artist} · 录音 ${recordingCount ?? 1} 段`
@@ -2777,10 +2780,17 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                                 {isInLatestRoadshow || isSelectedForRoadshow ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
                               </button>
                             )}
-                            {falsettoScores ? (
-                              <strong className="font-serif text-xl" style={{ color: getFalsettoQuality(falsettoScores[0].score)?.color }}>
-                                {falsettoScores[0].score}<small className="ml-1 font-sans text-[10px] font-normal text-white/50">最高分</small>
-                              </strong>
+                            {segmentScores ? (
+                              <button type="button" aria-expanded={segmentExpanded}
+                                aria-controls={segmentExpanded ? segmentDetailsId : undefined}
+                                aria-label={`${segmentExpanded ? '收起' : '展开'}《${song.title}》的${personalBoardNoun}评价，最高 ${segmentScores[0].score} 分`}
+                                onClick={() => setExpandedSegmentSongId(current => current === song.id ? null : song.id)}
+                                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-1.5 text-right transition hover:bg-violet-300/10 aria-expanded:bg-violet-300/10">
+                                <strong className="font-serif text-xl" style={{ color: getSegmentQuality(segmentScores[0].score)?.color }}>
+                                  {segmentScores[0].score}<small className="ml-1 font-sans text-[10px] font-normal text-white/50">最高分</small>
+                                </strong>
+                                <ChevronDown aria-hidden="true" className={`h-4 w-4 text-white/55 transition-transform ${segmentExpanded ? 'rotate-180' : ''}`} />
+                              </button>
                             ) : personalRankingBoard === 'chorus' ? (
                               chorusScore ? (
                                 <>
@@ -2832,19 +2842,19 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                               <span className="text-sm leading-none text-white/25" title="还没评过匹配指数" aria-label="还没评过匹配指数">—</span>
                             )}
                           </span>
-                          {falsettoScores && (
-                            <ul aria-label={`${song.title}的假音评价`} className="w-full space-y-1.5 sm:pl-14">
-                              {falsettoScores.map(rating => {
-                                const quality = getFalsettoQuality(rating.score);
+                          {segmentScores && segmentExpanded && (
+                            <ul id={segmentDetailsId} aria-label={`${song.title}的${personalBoardNoun}评价`} className="w-full space-y-1.5 sm:pl-14">
+                              {segmentScores.map(rating => {
+                                const quality = getSegmentQuality(rating.score);
                                 return (
                                   <li key={`${rating.recordingId}-${rating.start}`}>
-                                    <button type="button" onClick={() => openFalsettoRating(song, rating)}
+                                    <button type="button" onClick={() => openSegmentRating(song, rating)}
                                       className="flex min-h-10 w-full items-center gap-2 rounded-lg border border-white/10 bg-black/25 px-2.5 py-1.5 text-left text-xs hover:border-violet-200/35 hover:bg-violet-300/10">
                                       <span className="min-w-0 flex-1">
                                         {rating.topic && <strong className="block truncate text-white/90">{rating.topic}</strong>}
                                         <span className="block truncate text-white/60">{rating.recordingTitle} · <span className="font-mono tabular-nums">{formatMarkerTime(rating.start)}–{formatMarkerTime(rating.end)}</span></span>
                                       </span>
-                                      <strong className="shrink-0 tabular-nums" style={{ color: quality?.color }}>{rating.score}/{FALSETTO_SCORE_MAX} {quality?.label}</strong>
+                                      <strong className="shrink-0 tabular-nums" style={{ color: quality?.color }}>{rating.score}/{SEGMENT_SCORE_MAX} {quality?.label}</strong>
                                       <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-white/45" />
                                     </button>
                                   </li>
@@ -2855,9 +2865,9 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                         </li>
                       );
                       })}</ol>
-                      ) : <div className="grid min-h-64 place-items-center text-center text-white/40"><div><Target className="mx-auto h-9 w-9 opacity-40" /><p className="mt-3">{personalRankingBoard === 'falsetto' ? '还没有假音评分' : personalRankingRecordingsOnly ? '当前榜单没有上传过录音的歌曲' : songRecordSession ? personalRankingArtist ? `${personalRankingArtist}还没有${personalBoardNoun}记录` : `还没有${personalBoardNoun}记录` : publicRankingStatus || (personalRankingArtist ? `${personalRankingArtist}暂无公开排行` : '暂无公开排行')}</p></div></div>}
-                        <nav aria-label="练习榜分页" className="mt-5 flex flex-wrap items-center justify-center gap-3 text-xs text-white/45">
-                          {songRecordSession && personalRankingBoard !== 'falsetto' && (
+                      ) : <div className="grid min-h-64 place-items-center text-center text-white/40"><div><Target className="mx-auto h-9 w-9 opacity-40" /><p className="mt-3">{isSegmentBoard ? `还没有${personalBoardNoun}评分` : personalRankingRecordingsOnly ? '当前榜单没有上传过录音的歌曲' : songRecordSession ? personalRankingArtist ? `${personalRankingArtist}还没有${personalBoardNoun}记录` : `还没有${personalBoardNoun}记录` : publicRankingStatus || (personalRankingArtist ? `${personalRankingArtist}暂无公开排行` : '暂无公开排行')}</p></div></div>}
+                        <nav aria-label="练习榜分页" className="mt-5 flex shrink-0 flex-wrap items-center justify-center gap-3 text-xs text-white/45">
+                          {songRecordSession && !isSegmentBoard && (
                             <button type="button" aria-label="只看已上传录音的歌曲" title="只看已上传录音的歌曲：没评分的也留着，排在后面" aria-pressed={personalRankingRecordingsOnly}
                               onClick={() => setPersonalRankingRecordingsOnly(current => !current)}
                               className="grid h-9 w-9 place-items-center rounded-full border border-amber-200/20 bg-amber-300/10 text-amber-200 hover:bg-amber-300/20 aria-pressed:border-amber-200/60 aria-pressed:bg-amber-300 aria-pressed:text-black">
@@ -2989,23 +2999,28 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                   </aside>
                 ) : visibleRankingView === 'personal' ? (
                   <aside aria-label="练习榜歌手筛选" className="h-fit overflow-hidden rounded-[1.75rem] border border-orange-200/15 bg-orange-950/20 p-4 sm:p-5">
-                    <div className="flex items-center gap-2">
-                      <label className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-xl border border-white/10 bg-black/35 px-3 focus-within:border-orange-300/45">
-                        <Search className="h-4 w-4 shrink-0 text-orange-200/55" />
-                        <input value={rankingArtistQuery} onChange={(event) => setRankingArtistQuery(event.target.value)} placeholder="搜索歌手或歌曲" className="min-w-0 flex-1 bg-transparent text-xs text-white outline-none placeholder:text-white/28" />
-                      </label>
+                    <div role="group" aria-label="练习榜分类" className="grid grid-cols-4 gap-1.5">
+                      <button type="button" aria-pressed={personalRankingBoard === 'practice' && personalRankingArtist === null} onClick={() => { setPersonalRankingBoard('practice'); setPersonalRankingArtist(null); setPersonalRankingPage(1); }} className={`rounded-xl border px-1 py-3 text-sm font-black transition ${personalRankingBoard === 'practice' && personalRankingArtist === null ? 'border-orange-300/45 bg-orange-300 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-orange-200/25 hover:text-white'}`}>总榜</button>
+                      <button type="button" aria-pressed={personalRankingBoard === 'chorus'} onClick={() => { setPersonalRankingBoard((current) => (current === 'chorus' ? 'practice' : 'chorus')); setPersonalRankingPage(1); }} className={`rounded-xl border px-1 py-3 text-sm font-black transition ${personalRankingBoard === 'chorus' ? 'border-orange-300/45 bg-orange-300 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-orange-200/25 hover:text-white'}`}>合唱榜</button>
+                      <button type="button" aria-pressed={personalRankingBoard === 'strum'} onClick={() => { setPersonalRankingBoard((current) => (current === 'strum' ? 'practice' : 'strum')); setPersonalRankingPage(1); }} className={`rounded-xl border px-1 py-3 text-sm font-black transition ${personalRankingBoard === 'strum' ? 'border-orange-300/45 bg-orange-300 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-orange-200/25 hover:text-white'}`}>狂扫榜</button>
+                      <button type="button" aria-pressed={personalRankingBoard === 'stool'} onClick={() => { setPersonalRankingBoard((current) => (current === 'stool' ? 'practice' : 'stool')); setPersonalRankingPage(1); }} className={`rounded-xl border px-1 py-3 text-sm font-black transition ${personalRankingBoard === 'stool' ? 'border-orange-300/45 bg-orange-300 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-orange-200/25 hover:text-white'}`}>板凳榜</button>
+                    </div>
+                    {(songRecordSession || rankingReturnLabel) && <div role="group" aria-label="录音相关榜单" className="mt-3 grid grid-cols-4 items-center gap-1.5">
                       {songRecordSession && <>
                         <button
                           type="button"
-                          aria-label="录音榜"
+                          aria-label={RECORDING_BOARD_LABELS.recording}
                           aria-pressed={personalRankingBoard === 'recording'}
                           title="按录音指数排行（每首歌取最高的那一段）"
                           onClick={() => { setPersonalRankingBoard((current) => (current === 'recording' ? 'practice' : 'recording')); setPersonalRankingPage(1); }}
-                          className={`inline-flex w-[calc((100%-1.125rem)/4)] shrink-0 items-center justify-center rounded-xl border py-3 text-sm font-black transition ${personalRankingBoard === 'recording' ? 'border-orange-300/45 bg-orange-300 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-orange-200/25 hover:text-white'}`}
-                        >录音榜</button>
+                          className={`rounded-xl border px-1 py-3 text-sm font-black transition ${personalRankingBoard === 'recording' ? 'border-orange-300/45 bg-orange-300 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-orange-200/25 hover:text-white'}`}
+                        >{RECORDING_BOARD_LABELS.recording}</button>
                         <button type="button" aria-pressed={personalRankingBoard === 'falsetto'}
                           onClick={() => { setPersonalRankingBoard('falsetto'); setPersonalRankingArtist(null); setPersonalRankingPage(1); }}
-                          className={`inline-flex w-[calc((100%-1.125rem)/4)] shrink-0 items-center justify-center rounded-xl border py-3 text-sm font-black transition ${personalRankingBoard === 'falsetto' ? 'border-violet-200/45 bg-violet-200 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-violet-200/25 hover:text-white'}`}>假音榜</button>
+                          className={`rounded-xl border px-1 py-3 text-sm font-black transition ${personalRankingBoard === 'falsetto' ? 'border-violet-200/45 bg-violet-200 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-violet-200/25 hover:text-white'}`}>{RECORDING_BOARD_LABELS.falsetto}</button>
+                        <button type="button" aria-pressed={personalRankingBoard === 'highlight'}
+                          onClick={() => { setPersonalRankingBoard('highlight'); setPersonalRankingArtist(null); setPersonalRankingPage(1); }}
+                          className={`rounded-xl border px-1 py-3 text-sm font-black transition ${personalRankingBoard === 'highlight' ? 'border-emerald-200/45 bg-emerald-200 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-emerald-200/25 hover:text-white'}`}>{RECORDING_BOARD_LABELS.highlight}</button>
                       </>}
                       {rankingReturnLabel && (
                         <button
@@ -3013,18 +3028,12 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                           aria-label={rankingReturnLabel}
                           title={rankingReturnLabel}
                           onClick={returnFromRanking}
-                          className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-orange-200/25 bg-orange-300/10 text-orange-100 transition hover:border-orange-200/45 hover:bg-orange-300/20"
+                          className="col-start-4 grid h-11 w-11 max-w-full place-items-center justify-self-end rounded-xl border border-orange-200/25 bg-orange-300/10 text-orange-100 transition hover:border-orange-200/45 hover:bg-orange-300/20"
                         >
                           <ArrowLeft className="h-4 w-4" />
                         </button>
                       )}
-                    </div>
-                    <div className="mt-3 grid grid-cols-4 gap-1.5">
-                      <button type="button" aria-pressed={personalRankingBoard === 'practice' && personalRankingArtist === null} onClick={() => { setPersonalRankingBoard('practice'); setPersonalRankingArtist(null); setPersonalRankingPage(1); }} className={`rounded-xl border px-1 py-3 text-sm font-black transition ${personalRankingBoard === 'practice' && personalRankingArtist === null ? 'border-orange-300/45 bg-orange-300 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-orange-200/25 hover:text-white'}`}>总榜</button>
-                      <button type="button" aria-pressed={personalRankingBoard === 'chorus'} onClick={() => { setPersonalRankingBoard((current) => (current === 'chorus' ? 'practice' : 'chorus')); setPersonalRankingPage(1); }} className={`rounded-xl border px-1 py-3 text-sm font-black transition ${personalRankingBoard === 'chorus' ? 'border-orange-300/45 bg-orange-300 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-orange-200/25 hover:text-white'}`}>合唱榜</button>
-                      <button type="button" aria-pressed={personalRankingBoard === 'strum'} onClick={() => { setPersonalRankingBoard((current) => (current === 'strum' ? 'practice' : 'strum')); setPersonalRankingPage(1); }} className={`rounded-xl border px-1 py-3 text-sm font-black transition ${personalRankingBoard === 'strum' ? 'border-orange-300/45 bg-orange-300 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-orange-200/25 hover:text-white'}`}>狂扫榜</button>
-                      <button type="button" aria-pressed={personalRankingBoard === 'stool'} onClick={() => { setPersonalRankingBoard((current) => (current === 'stool' ? 'practice' : 'stool')); setPersonalRankingPage(1); }} className={`rounded-xl border px-1 py-3 text-sm font-black transition ${personalRankingBoard === 'stool' ? 'border-orange-300/45 bg-orange-300 text-black' : 'border-white/10 bg-black/25 text-white/65 hover:border-orange-200/25 hover:text-white'}`}>板凳榜</button>
-                    </div>
+                    </div>}
                     <div className="mt-3 grid max-h-[34rem] grid-cols-2 gap-2 overflow-y-auto overscroll-contain pr-1">
                       {personalRankingArtists.map(({ artist, songs }) => {
                         const avatar = getArtistAvatar(artist);

@@ -962,6 +962,7 @@ function createHandler(store) {
             ...(marker.topic === undefined && previous?.topic !== undefined ? { topic: previous.topic } : {}),
             ...(marker.end === undefined && previous?.end !== undefined ? { end: previous.end } : {}),
             ...(score !== undefined ? { falsettoScore100: score } : legacyScore === undefined ? {} : { falsettoScore: legacyScore }),
+            ...(marker.highlightScore === undefined && previous?.highlightScore !== undefined ? { highlightScore: previous.highlightScore } : {}),
           };
         }) ?? existingMarkers;
         // 旧客户端每次保存裁剪也会送单个分数。有历史后以评分事件为准。

@@ -11,16 +11,16 @@ import {
   resolveGainSegments, sameRecordingGain, scheduleAudioGain, type RecordingGain,
 } from './audioGain';
 import {
-  AUDIO_MARKER_COLORS, audioMarkerColor, audioMarkerEnd, DEFAULT_AUDIO_MARKER_COLOR, FALSETTO_SCORE_MAX,
-  getAudioMarkerTopic, getFalsettoQuality, getMarkerFalsettoScore, isAudioMarkerSpan, isFalsettoScore, MIN_AUDIO_MARKER_SPAN,
-  normalizeAudioMarkers, snapAudioMarkerTime, type AudioMarker,
+  AUDIO_MARKER_COLORS, audioMarkerColor, audioMarkerEnd, DEFAULT_AUDIO_MARKER_COLOR, getAudioMarkerTopic,
+  getFalsettoQuality, getHighlightQuality, getMarkerFalsettoScore, HIGHLIGHT_SCORE_MIN, isAudioMarkerSpan,
+  MIN_AUDIO_MARKER_SPAN, normalizeAudioMarkers, SEGMENT_SCORE_MAX, snapAudioMarkerTime, type AudioMarker,
 } from './audioMarkers';
 import {
   isRecordingScore, parseRecordingScoreInput, RECORDING_SCORE_MAX, RECORDING_SCORE_MIN,
   keptDuration, normalizeAudioCuts, resolveKeptSegments, type AudioCut,
 } from './songRecordings';
 import { getMatchQuality } from './songRecords';
-import type { RecordingBoard } from './songRequest';
+import { RECORDING_BOARD_LABELS, type RecordingBoard } from './songRequest';
 
 export interface AudioTrimPosition {
   playhead: number;
@@ -205,6 +205,42 @@ const RecordingScoreField = ({
   </div>
 );
 
+const SegmentScoreField = ({ label, min, score, quality, onChange }: {
+  label: string;
+  min: number;
+  score: number | null | undefined;
+  quality: { label: string; color: string } | undefined;
+  onChange: (score: number | null) => void;
+}) => {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <div className="flex flex-wrap items-end gap-2">
+      <label className="grid gap-1.5 text-xs font-semibold text-white/75">
+        {label}
+        <span className="inline-flex h-9 items-center gap-2 rounded-lg border border-white/10 bg-[#101016] px-3 text-sm focus-within:border-violet-300/55">
+          <input type="number" inputMode="numeric" min={min} max={SEGMENT_SCORE_MAX} step={1}
+            aria-label={label} aria-invalid={draft !== null} placeholder="未评分" value={draft ?? score ?? ''}
+            title={`请输入 ${min}–${SEGMENT_SCORE_MAX} 的整数`}
+            onChange={event => {
+              const { value, valueAsNumber, validity } = event.currentTarget;
+              if (validity.badInput) return;
+              if (!validity.valid) { setDraft(value); return; }
+              setDraft(null);
+              onChange(value === '' ? null : valueAsNumber);
+            }}
+            onBlur={() => setDraft(null)}
+            className="w-16 bg-transparent text-white outline-none placeholder:text-white/40 aria-[invalid=true]:text-red-300" />
+          <span aria-hidden="true" className="text-white/55">/ {SEGMENT_SCORE_MAX}</span>
+        </span>
+      </label>
+      {quality && <span role="status" className="inline-flex h-9 items-center gap-2 rounded-lg border border-current px-3 text-xs font-bold"
+        style={{ color: quality.color }}>
+        <span className="h-2 w-2 rounded-full bg-current" aria-hidden="true" />{quality.label}
+      </span>}
+    </div>
+  );
+};
+
 const boundaryLimits = (field: Boundary, range: Partial<AudioCut>, min: number, max: number) => (
   field === 'start'
     ? { min, max: Math.max(min, (range.end ?? max) - MIN_CLIP_SECONDS) }
@@ -371,6 +407,7 @@ const AudioTrimDialog = ({
   const editingMarker = markers.find(marker => marker.time === editingMarkerTime);
   const editingFalsettoScore = getMarkerFalsettoScore(editingMarker);
   const editingFalsettoQuality = getFalsettoQuality(editingFalsettoScore);
+  const editingHighlightQuality = getHighlightQuality(editingMarker?.highlightScore);
   // 编辑器里显示的区间：拖动中跟着草稿走，否则用落库的值。
   const editingDrag = markerDrag && editingMarker && markerDrag.time === editingMarker.time ? markerDrag : null;
   const editingIsSpan = Boolean(editingMarker && isAudioMarkerSpan(editingMarker));
@@ -1009,7 +1046,7 @@ const AudioTrimDialog = ({
     setEditingMarkerTime(time);
   };
 
-  const updateMarker = (time: number, patch: Partial<Pick<AudioMarker, 'topic' | 'note' | 'color' | 'falsettoScore100'>>) => {
+  const updateMarker = (time: number, patch: Partial<Pick<AudioMarker, 'topic' | 'note' | 'color' | 'falsettoScore100' | 'highlightScore'>>) => {
     setMarkers(current => current.map(marker => marker.time === time ? { ...marker, ...patch } : marker));
   };
 
@@ -1086,7 +1123,8 @@ const AudioTrimDialog = ({
       const previous = saved.markers[index];
       return marker.time !== previous.time || (marker.end ?? -1) !== (previous.end ?? -1)
         || marker.topic !== previous.topic || marker.note !== previous.note || marker.color !== previous.color
-        || getMarkerFalsettoScore(marker) !== getMarkerFalsettoScore(previous);
+        || getMarkerFalsettoScore(marker) !== getMarkerFalsettoScore(previous)
+        || marker.highlightScore !== previous.highlightScore;
     });
 
   const save = () => {
@@ -1156,8 +1194,7 @@ const AudioTrimDialog = ({
 
   // 跳到录音榜会卸载详情页，先确认要放弃未保存的内容。
   const openRecordingBoard = useCallback((board: RecordingBoard) => {
-    const label = board === 'falsetto' ? '假音榜' : '录音榜';
-    if (unsavedChanges && !window.confirm(`还有未保存的${unsavedChanges}，确定放弃并前往${label}吗？`)) return;
+    if (unsavedChanges && !window.confirm(`还有未保存的${unsavedChanges}，确定放弃并前往${RECORDING_BOARD_LABELS[board]}吗？`)) return;
     onOpenRecordingBoard?.(board, { playhead, view, markerTime: editingMarkerTime });
   }, [editingMarkerTime, onOpenRecordingBoard, playhead, unsavedChanges, view]);
 
@@ -1304,9 +1341,11 @@ const AudioTrimDialog = ({
               </div>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2 self-end sm:self-start">
+          <div className="flex flex-wrap items-center justify-end gap-2 self-end sm:shrink-0 sm:self-start">
             {onOpenRecordingBoard && <button type="button" onClick={() => openRecordingBoard('falsetto')}
-              className="inline-flex h-9 shrink-0 items-center rounded-full border border-violet-200/25 bg-violet-300/10 px-3 text-xs font-bold text-violet-100 hover:bg-violet-300/20">假音榜</button>}
+              className="inline-flex h-9 shrink-0 items-center rounded-full border border-violet-200/25 bg-violet-300/10 px-3 text-xs font-bold text-violet-100 hover:bg-violet-300/20">{RECORDING_BOARD_LABELS.falsetto}</button>}
+            {onOpenRecordingBoard && <button type="button" onClick={() => openRecordingBoard('highlight')}
+              className="inline-flex h-9 shrink-0 items-center rounded-full border border-emerald-200/25 bg-emerald-300/10 px-3 text-xs font-bold text-emerald-100 hover:bg-emerald-300/20">{RECORDING_BOARD_LABELS.highlight}</button>}
             <button type="button" onClick={onMinimize} className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/10 px-3 text-xs font-bold text-orange-100 hover:bg-orange-300/10">
               <Minus aria-hidden="true" className="h-4 w-4" />退到后台
             </button>
@@ -1717,6 +1756,7 @@ const AudioTrimDialog = ({
                 const color = audioMarkerColor(marker);
                 const falsettoScore = getMarkerFalsettoScore(marker);
                 const falsettoQuality = getFalsettoQuality(falsettoScore);
+                const highlightQuality = getHighlightQuality(marker.highlightScore);
                 const span = isAudioMarkerSpan(marker);
                 // 区间标记在列表里带终点，一眼能分清「点标记」和「片段评论」。
                 const label = span ? `${markerTimeLabel(time)}–${markerTimeLabel(marker.end!)}` : markerTimeLabel(time);
@@ -1737,8 +1777,11 @@ const AudioTrimDialog = ({
                     >
                       <Pencil aria-hidden="true" className="h-3 w-3 shrink-0" />
                       {preview && <span className="max-w-[7rem] truncate">{preview}</span>}
-                      {falsettoQuality && <span className="whitespace-nowrap font-semibold" style={{ color }}>
-                        {falsettoScore}/{FALSETTO_SCORE_MAX} {falsettoQuality.label}
+                      {falsettoQuality && <span className="whitespace-nowrap font-semibold" style={{ color: falsettoQuality.color }}>
+                        {falsettoScore}/{SEGMENT_SCORE_MAX} {falsettoQuality.label}
+                      </span>}
+                      {highlightQuality && <span className="whitespace-nowrap font-semibold" style={{ color: highlightQuality.color }}>
+                        {marker.highlightScore}/{SEGMENT_SCORE_MAX} {highlightQuality.label}
                       </span>}
                     </button>
                     {(['start', 'end'] as const).map(field => {
@@ -1821,29 +1864,14 @@ const AudioTrimDialog = ({
                 />
               </label>
               {editingIsSpan && (
-                <div className="flex flex-wrap items-end gap-3">
-                  <label className="grid gap-1.5 text-xs font-semibold text-white/75">
-                    假音指数
-                    <span className="inline-flex h-9 items-center gap-2 rounded-lg border border-white/10 bg-[#101016] px-3 text-sm focus-within:border-violet-300/55">
-                      <input type="number" inputMode="numeric" min={0} max={FALSETTO_SCORE_MAX} step={1}
-                        aria-label="假音指数" placeholder="未评分" value={editingFalsettoScore ?? ''}
-                        onChange={event => {
-                          const input = event.currentTarget;
-                          const score = input.valueAsNumber;
-                          if (isFalsettoScore(score)) updateMarker(editingMarker.time, { falsettoScore100: score });
-                          else if (input.value === '' && !input.validity.badInput) updateMarker(editingMarker.time, { falsettoScore100: null });
-                        }}
-                        className="w-16 bg-transparent text-white outline-none placeholder:text-white/40" />
-                      <span aria-hidden="true" className="text-white/55">/ {FALSETTO_SCORE_MAX}</span>
-                    </span>
-                  </label>
-                  {editingFalsettoQuality && <span role="status" className="inline-flex h-9 items-center gap-2 rounded-lg border border-current px-3 text-xs font-bold"
-                    style={{ color: editingFalsettoQuality.color }}>
-                    <span className="h-2 w-2 rounded-full bg-current" aria-hidden="true" />{editingFalsettoQuality.label}
-                  </span>}
+                <div key={editingMarker.time} className="flex flex-wrap items-end gap-x-4 gap-y-3">
+                  <SegmentScoreField label="假音指数" min={0} score={editingFalsettoScore} quality={editingFalsettoQuality}
+                    onChange={score => updateMarker(editingMarker.time, { falsettoScore100: score })} />
+                  <SegmentScoreField label="佳片指数" min={HIGHLIGHT_SCORE_MIN} score={editingMarker.highlightScore} quality={editingHighlightQuality}
+                    onChange={score => updateMarker(editingMarker.time, { highlightScore: score })} />
                 </div>
               )}
-              {!editingFalsettoQuality && <fieldset className="min-w-0">
+              {!editingFalsettoQuality && !editingHighlightQuality && <fieldset className="min-w-0">
                 <legend className="mb-1.5 text-xs font-semibold text-white/75">标记颜色</legend>
                 <div className="flex flex-wrap gap-1.5">
                   {AUDIO_MARKER_COLORS.map(({ label, value }) => (

@@ -1143,19 +1143,19 @@ test('station exposes requests and rankings without playback controls', () => {
   assert.doesNotMatch(source, /<audio|new Audio|\.play\(|\.pause\(/)
 })
 
-test('个人练习榜超过八首时滚动并支持从右侧搜索切换总榜和正式歌手榜', () => {
+test('个人练习榜支持滚动，侧栏分两排展示榜单并保留歌手筛选', () => {
   const source = readFileSync(stationUrl, 'utf8')
 
   assert.match(source, /const PERSONAL_RANKING_SCROLL_THRESHOLD = 8/)
   assert.match(source, /const \[personalRankingArtist, setPersonalRankingArtist\] = useState<string \| null>\(null\)/)
-  assert.match(source, /const \[rankingArtistQuery, setRankingArtistQuery\] = useState\(''\)/)
   assert.match(source, /const visiblePersonalRanking = useMemo/)
   assert.match(source, /paginatedPersonalRanking\.items\.length > PERSONAL_RANKING_SCROLL_THRESHOLD/)
   assert.match(source, /max-h-\[42rem\] overflow-y-auto/)
-  assert.match(source, /aria-label="吉他练习榜歌手筛选"/)
-  assert.match(source, /placeholder="搜索歌手或歌曲"/)
-  assert.match(source, />总榜</)
-  assert.match(source, /groupSongsByArtist\(catalogSongs\)\.filter\(\(\{ songs \}\) => songs\.length >= 2\)/)
+  const sidebar = source.match(/<aside aria-label="练习榜歌手筛选"[\s\S]*?<\/aside>/)?.[0] ?? ''
+  assert.doesNotMatch(sidebar, /<input\b/)
+  assert.match(sidebar, /aria-label="练习榜分类"[^>]*grid-cols-4[\s\S]*>总榜<[\s\S]*>合唱榜<[\s\S]*>狂扫榜<[\s\S]*>板凳榜<[\s\S]*aria-label="录音相关榜单"[^>]*grid-cols-4/)
+  assert.match(sidebar, /\{RECORDING_BOARD_LABELS\.recording\}[\s\S]*\{RECORDING_BOARD_LABELS\.falsetto\}[\s\S]*\{RECORDING_BOARD_LABELS\.highlight\}/)
+  assert.match(source, /groupSongsByArtist\(isSegmentBoard \? segmentSongs : catalogSongs\)\s*\.filter\(\(\{ songs \}\) => isSegmentBoard \|\| songs\.length >= 2\)/)
   assert.match(source, /className="mt-3 grid max-h-\[34rem\] grid-cols-2 gap-2 overflow-y-auto/)
   assert.match(source, /setPersonalRankingArtist\(artist\)/)
 })
@@ -1207,13 +1207,13 @@ test('个人练习榜支持保留真实名次的倒序展示', async () => {
   assert.match(source, /orderPersonalRankingItems\(ranked, personalRankingMode\)/)
   assert.match(source, /paginateRankingItems\(visiblePersonalRanking, personalRankingPage, PERSONAL_RANKING_PAGE_SIZE\)/)
   assert.match(source, /paginatedPersonalRanking\.items\.map/)
-  assert.match(source, /key=\{`practice-ranking-\$\{personalRankingBoard\}-\$\{personalRankingMode\}-\$\{paginatedPersonalRanking\.page\}`\}/)
+  assert.match(source, /key=\{`practice-ranking-\$\{personalRankingBoard\}-\$\{personalRankingMode\}-\$\{personalRankingRecordingsOnly\}-\$\{paginatedPersonalRanking\.page\}`\}/)
   assert.match(source, /getRankingMedalTone\(originalRank - 1, personalRankingPodiumSize\)/)
   assert.match(source, /aria-label="上一页练习榜"/)
   assert.match(source, /aria-label="下一页练习榜"/)
   assert.match(source, /togglePersonalRankingReverse/)
   assert.match(source, /setPersonalRankingBoard/)
-  assert.match(source, /grid grid-cols-2 gap-2[\s\S]*placeholder="搜索歌手或歌曲"[\s\S]*aria-label="切换练习榜正倒序"/)
+  assert.match(source, /<nav aria-label="练习榜分页"[\s\S]*?aria-label="切换练习榜正倒序"[\s\S]*?<\/nav>/)
 })
 
 test('点歌榜和个人练习榜保持一首歌占据一行', () => {

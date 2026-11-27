@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  audioMarkerColor, audioMarkerEnd, getAudioMarkerTopic, getFalsettoQuality, getMarkerFalsettoScore, isAudioMarkerSpan, loadLegacyAudioMarkers, parseAudioMarkers, snapAudioMarkerTime,
+  audioMarkerColor, audioMarkerEnd, getAudioMarkerTopic, getFalsettoQuality, getHighlightQuality, getMarkerFalsettoScore, isAudioMarkerSpan, loadLegacyAudioMarkers, parseAudioMarkers, snapAudioMarkerTime,
 } from '../src/components/SongRequest/audioMarkers.ts';
 
 test('片段假音指数的六档边界和标记颜色', () => {
@@ -53,6 +53,31 @@ test('空白主题跟随假音品质，手填或清空的主题在重载后保�
   assert.equal(getAudioMarkerTopic({ ...marker, falsettoScore100: null }), '');
   const saved = [{ ...marker, topic: null, falsettoScore100: 93 }, { ...marker, time: 2, end: 3, topic: '副歌' }];
   assert.deepEqual(parseAudioMarkers(JSON.stringify(saved), 4).map(getAudioMarkerTopic), ['', '副歌']);
+});
+
+test('佳片指数四档分数、颜色与自动主题，支持独立保存和清除', () => {
+  const marker = { time: 1, end: 2, note: '', color: '#fcd34d' };
+  const grades = [
+    [80, 84, '优秀', '#6ee7b7'], [85, 89, '良好', '#7dd3fc'], [90, 95, '稀有', '#c4b5fd'], [96, 100, '传奇', '#fdba74'],
+  ] as const;
+  for (const [min, max, label, color] of grades) {
+    for (const score of [min, max]) {
+      const [parsed] = parseAudioMarkers(JSON.stringify([{ ...marker, highlightScore: score }]), 4);
+      assert.equal(parsed.highlightScore, score);
+      assert.equal(audioMarkerColor(parsed), color);
+      assert.equal(getAudioMarkerTopic(parsed), label);
+    }
+  }
+  for (const invalid of [79, 101, 84.5, '90']) assert.equal(getHighlightQuality(invalid), undefined);
+  const [both, cleared, point] = parseAudioMarkers(JSON.stringify([
+    { ...marker, highlightScore: 96, falsettoScore100: 85 },
+    { ...marker, time: 2, end: 3, highlightScore: null },
+    { ...marker, time: 3, end: undefined, highlightScore: 90 },
+  ]), 4);
+  assert.equal(getAudioMarkerTopic(both), '顶级');
+  assert.equal(both.highlightScore, 96);
+  assert.equal(cleared.highlightScore, null);
+  assert.equal(point.highlightScore, undefined);
 });
 
 test('snaps to the nearest marker within eight screen pixels and preserves its exact source time', () => {

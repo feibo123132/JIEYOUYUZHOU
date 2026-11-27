@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { getMarkerFalsettoScore } from '../src/components/SongRequest/audioMarkers.ts';
 import {
-  appendRecordingRating, collectFalsettoScores, collectRecordingScores, getRecordingScoreHistory, isRecordingScore, mergeSongRecordings, parseRecordingScoreInput, parseSongRecordings,
+  appendRecordingRating, collectSegmentScores, collectRecordingScores, getRecordingScoreHistory, isRecordingScore, mergeSongRecordings, parseRecordingScoreInput, parseSongRecordings,
   RECORDING_CACHE_LIMIT, trimRecordingCache,
   type SongRecording,
 } from '../src/components/SongRequest/songRecordings.ts';
@@ -38,7 +39,7 @@ test('录音指数只认 70–100 的整数', () => {
 
 test('假音榜保留每首歌的全部有效片段，最高分排首并保留录音和时间来源', () => {
   const marker = { time: 2, end: 5, note: '', color: '#7dd3fc' as const };
-  const scores = collectFalsettoScores([
+  const scores = collectSegmentScores([
     recording({ title: '第一段', markers: [{ ...marker, falsettoScore: 6 }] }),
     recording({ id: 'rec-2', title: '第二段', markers: [
       { ...marker, falsettoScore: 10 }, { ...marker, time: 8, end: 9, falsettoScore100: 79 },
@@ -46,12 +47,25 @@ test('假音榜保留每首歌的全部有效片段，最高分排首并保留�
     ] }),
     recording({ id: 'rec-3', songId: 'song-2', markers: [{ ...marker, falsettoScore: null }] }),
     recording({ id: 'rec-4', songId: 'song-3', markers: [{ ...marker, end: undefined, falsettoScore: 10 }] }),
-  ]);
+  ], getMarkerFalsettoScore);
   assert.deepEqual([...scores], [['song-1', [
     { score: 100, recordingId: 'rec-2', recordingTitle: '第二段', start: 2, end: 5 },
     { score: 79, recordingId: 'rec-2', recordingTitle: '第二段', start: 8, end: 9 },
     { score: 60, recordingId: 'rec-1', recordingTitle: '第一段', start: 2, end: 5 },
     { score: 0, recordingId: 'rec-2', recordingTitle: '第二段', start: 10, end: 11 },
+  ]]]);
+});
+
+test('佳片榜按佳片指数排序，并保留同一首歌多条评价的录音与定位', () => {
+  const marker = { time: 2, end: 5, note: '', color: '#7dd3fc' as const };
+  const scores = collectSegmentScores([
+    recording({ markers: [{ ...marker, highlightScore: 84, falsettoScore100: 100 }, { ...marker, time: 6, end: 7, highlightScore: null }] }),
+    recording({ id: 'rec-2', title: '第二段', markers: [{ ...marker, time: 7, end: 10, highlightScore: 99, topic: '副歌' }] }),
+    recording({ id: 'rec-3', songId: 'song-2', markers: [{ ...marker, falsettoScore100: 98 }] }),
+  ], marker => marker.highlightScore);
+  assert.deepEqual([...scores], [['song-1', [
+    { score: 99, recordingId: 'rec-2', recordingTitle: '第二段', start: 7, end: 10, topic: '副歌' },
+    { score: 84, recordingId: 'rec-1', recordingTitle: '第一段', start: 2, end: 5 },
   ]]]);
 });
 

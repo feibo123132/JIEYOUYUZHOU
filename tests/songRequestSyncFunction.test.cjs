@@ -1245,7 +1245,7 @@ test('segment comment ends survive save, trim from an older client, and reload',
   assert.deepEqual((await save({ markers: [] })).recording.markers, []);
 });
 
-test('falsetto scores sync on segment comments, survive legacy writes, and can be cleared', async () => {
+test('falsetto and highlight scores sync independently, survive legacy writes, and can be cleared', async () => {
   const store = memoryStore();
   const handler = loadFunction().createHandler(store);
   const account = { alias: 'falsetto-owner', password: 'falsetto-fixture-password' };
@@ -1274,8 +1274,18 @@ test('falsetto scores sync on segment comments, survive legacy writes, and can b
   assert.equal((await save({ ...marker, falsettoScore100: null })).recording.markers[0].falsettoScore100, null);
   assert.equal((await save({ ...marker, topic: null })).recording.markers[0].topic, null);
   assert.equal((await save(marker)).recording.markers[0].topic, null);
+  for (const score of [80, 100]) {
+    assert.equal((await save({ ...marker, highlightScore: score })).recording.markers[0].highlightScore, score);
+    assert.equal((await save({ ...marker, falsettoScore100: 75 })).recording.markers[0].highlightScore, score);
+  }
+  for (const invalid of [79, 101, 84.5, '90']) {
+    assert.equal((await save({ ...marker, highlightScore: invalid })).error, 'INVALID_RECORDING');
+  }
+  assert.equal((await save({ ...marker, end: undefined, highlightScore: 80 })).error, 'INVALID_RECORDING');
+  assert.equal((await save({ ...marker, highlightScore: null })).recording.markers[0].highlightScore, null);
+  assert.equal((await save({ ...marker, end: undefined })).recording.markers[0].highlightScore, null);
   const { recordings } = await handler({ action: 'recordings:pull', ...account });
-  assert.deepEqual(recordings[0].markers, [{ ...marker, topic: null, falsettoScore100: null }]);
+  assert.deepEqual(recordings[0].markers, [{ ...marker, topic: null, falsettoScore100: 75, highlightScore: null }]);
 });
 
 // 站主练到第 31 段时，云端静默返回 SYNC_FAILED，前端只能显示「云端暂时没有回应」。

@@ -60,7 +60,8 @@ export const paginateRankingItems = <T>(items: T[], requestedPage: number, pageS
 export type RankingDisplayMode = 'normal' | 'reverse' | 'random';
 
 /** 练习页签下的五种榜单：按匹配指数排的练习榜 / 按合唱指数排的合唱榜 / 按狂扫指数排的狂扫榜 / 按板凳指数排的板凳榜 / 按录音指数排的录音榜。 */
-export type RecordingBoard = 'recording' | 'falsetto';
+export const RECORDING_BOARD_LABELS = { recording: '录音榜', falsetto: '假音榜', highlight: '佳片榜' } as const;
+export type RecordingBoard = keyof typeof RECORDING_BOARD_LABELS;
 export type PracticeBoard = 'practice' | 'chorus' | 'strum' | 'stool' | RecordingBoard;
 
 export const togglePersonalRankingReverse = (mode: RankingDisplayMode): RankingDisplayMode => (

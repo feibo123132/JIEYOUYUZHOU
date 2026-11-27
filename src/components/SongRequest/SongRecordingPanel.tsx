@@ -275,6 +275,10 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
         })) {
           throw new Error('RECORDING_FALSETTO_UNSUPPORTED');
         }
+        if (payload.markers?.some(({ highlightScore }, index) => highlightScore !== undefined
+          && highlightScore !== remote?.markers?.[index]?.highlightScore)) {
+          throw new Error('RECORDING_HIGHLIGHT_UNSUPPORTED');
+        }
         if (payload.gain !== undefined && !sameRecordingGain(payload.gain, remote?.gain)) {
           throw new Error('RECORDING_GAIN_UNSUPPORTED');
         }
