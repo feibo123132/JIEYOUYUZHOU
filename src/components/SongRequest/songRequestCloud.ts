@@ -639,6 +639,7 @@ export const mapSongRecordingError = (error: unknown) => {
   if (code === 'RECORDING_MARKER_SPAN_UNSUPPORTED') return '片段评论的区间还没上云（云端是旧版）。本机已保存，更新云函数后点「重试同步」即可。';
   if (code === 'RECORDING_FALSETTO_UNSUPPORTED') return '假音指数已保存在本机。更新云函数后可点「重试同步」。';
   if (code === 'RECORDING_HIGHLIGHT_UNSUPPORTED') return '佳片指数已保存在本机。更新云函数后可点「重试同步」。';
+  if (code === 'RECORDING_OPENING_MARKER_UNSUPPORTED') return '「好戏在后头」已保存在本机。更新云函数后可点「重试同步」。';
   if (code === 'RECORDING_GAIN_UNSUPPORTED') return '增益已保存在本机。云端更新后可点「重试同步」。';
   if (code === 'RECORDING_SCORE_UNSUPPORTED') return '录音指数已保存在本机。云端更新后可点「重试同步」。';
   if (code === 'RECORDING_SCORE_HISTORY_UNSUPPORTED') return '评分历史已记在本机。云端更新后可点「重试同步」。';

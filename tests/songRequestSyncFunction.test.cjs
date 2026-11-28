@@ -1288,6 +1288,33 @@ test('falsetto and highlight scores sync independently, survive legacy writes, a
   assert.deepEqual(recordings[0].markers, [{ ...marker, topic: null, falsettoScore100: 75, highlightScore: null }]);
 });
 
+test('recordings synchronize a single opening point and allow clearing it', async () => {
+  const store = memoryStore();
+  const handler = loadFunction().createHandler(store);
+  const account = { alias: 'opening-point-owner', password: 'opening-point-fixture-password' };
+  await seedExistingAccount(store, account);
+  const recording = {
+    id: 'opening-point-rec', title: '录音', songId: 'song-one', songTitle: '测试', songArtist: '测试歌手',
+    fileID: `cloud://fixture/song-request-recordings/${'a'.repeat(64)}/${'b'.repeat(64)}/take.mp3`,
+    fileName: 'take.mp3', mimeType: 'audio/mpeg', size: 100, duration: 30, clipStart: 0, clipEnd: 30,
+    createdAt: '2026-11-25T12:00:00.000Z', updatedAt: '2026-11-25T12:00:00.000Z',
+  };
+  const first = { time: 0, note: '', color: '#fcd34d' };
+  const second = { time: 6, note: '', color: '#fcd34d' };
+  const save = markers => handler({ action: 'recordings:save', ...account, recording: { ...recording, markers } });
+  assert.deepEqual((await save([{ ...first, openHere: true }, second])).recording.markers.map(marker => marker.openHere), [true, undefined]);
+  assert.equal((await save([first, second])).recording.markers[0].openHere, true);
+  assert.deepEqual((await save([first, { ...second, openHere: true }])).recording.markers.map(marker => marker.openHere), [false, true]);
+  assert.equal((await save([first, { ...second, end: 9, openHere: true }])).error, 'INVALID_RECORDING');
+  assert.deepEqual((await save([first, { ...second, end: 9 }])).recording.markers.map(marker => marker.openHere), [false, false]);
+  assert.equal((await save([{ ...first, openHere: 'true' }, second])).error, 'INVALID_RECORDING');
+  assert.equal((await save([{ ...first, openHere: true }, { ...second, openHere: true }])).error, 'INVALID_RECORDING');
+  await save([{ ...first, openHere: true }, second]);
+  await save([{ ...first, openHere: false }, second]);
+  const { recordings } = await handler({ action: 'recordings:pull', ...account });
+  assert.equal(recordings[0].markers.some(marker => marker.openHere), false);
+});
+
 // 站主练到第 31 段时，云端静默返回 SYNC_FAILED，前端只能显示「云端暂时没有回应」。
 // 现在上限放宽到 2000，并且把「到顶了」「元数据塞满」「数据不合规」分开报给前端。
 test('recording cap allows 2000 takes and reports a dedicated limit error', async () => {

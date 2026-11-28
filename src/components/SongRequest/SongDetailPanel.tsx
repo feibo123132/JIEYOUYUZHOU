@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { CalendarDays, ChevronDown, ChevronUp, Cloud, Disc3, FileText, Guitar, Headphones, MessageCircle, Mic, Music4, Save, Target, Trash2, Upload, Waves } from 'lucide-react';
-import SongRecordings, { type RecordingTrimTarget, type SongRecordingsHandle } from './SongRecordingPanel';
+import SongRecordings, { type DecodedRecordingTrimTarget, type RecordingTrimTarget, type SongRecordingsHandle } from './SongRecordingPanel';
 import VocalSeparationDialog, { type VocalRecordingSource } from './VocalSeparationDialog';
-import { isFeaturedSongManager, type RecordingBoard } from './songRequest';
+import { isFeaturedSongManager } from './songRequest';
 import type { Song } from './songCatalog';
 import { findSongRoadshowHistory, type RoadshowRecord } from './roadshow';
 import { QUIZ_LEVELS, type QuizLevel } from './songQuizLibrary';
@@ -58,8 +58,11 @@ interface SongDetailPanelProps {
   onScoreChange: (songId: string, score: SongScore | null, alreadySynced?: boolean) => void;
   onOpenPrivateSpace: () => void;
   onOpenPracticeRanking: () => void;
-  /** 从录音裁剪弹窗直达「录音榜」。 */
-  onOpenRecordingRanking: (board: RecordingBoard, target: RecordingTrimTarget) => void;
+  recordingsRef: RefObject<SongRecordingsHandle>;
+  onOpenTrim: (target: DecodedRecordingTrimTarget, replace?: boolean) => void;
+  onResumeTrim: (recordingId?: string) => boolean;
+  onStartRecordingPlayback: () => void;
+  showScoreInitially?: boolean;
   initialRecordingTarget?: RecordingTrimTarget;
   roadshowSingState: CloudRoadshowSingState;
   roadshowSingCountsReady: boolean;
@@ -112,7 +115,8 @@ const displayRoadshowDate = (value: string) => value.replace(/-/g, '/');
 const SongDetailPanel = ({
   song, records, roadshows = [], session, syncStatus = '', quizLevel, quizCounts,
   canManageQuiz, quizBusy = false, score = null, scoreBusy = false, scoreSyncStatus = '', onQuizLevelChange, onRecordsChange,
-  onScoreChange, onOpenPrivateSpace, onOpenPracticeRanking, onOpenRecordingRanking, initialRecordingTarget, roadshowSingState,
+  onScoreChange, onOpenPrivateSpace, onOpenPracticeRanking, recordingsRef, onOpenTrim, onResumeTrim, onStartRecordingPlayback,
+  showScoreInitially, initialRecordingTarget, roadshowSingState,
   roadshowSingCountsReady, onRoadshowRecorded,
 }: SongDetailPanelProps) => {
   const songRecords = useMemo(() => sortSongRecords(records.filter((record) => record.songId === song.id)), [records, song.id]);
@@ -120,7 +124,7 @@ const SongDetailPanel = ({
   const roadshowNotes = songRecords.filter((record): record is SongRoadshowRecord => record.kind === 'roadshow');
   const roadshowHistory = useMemo(() => findSongRoadshowHistory(roadshows, song), [roadshows, song]);
   const averageScore = bestMatchScore(practices);
-  const [journal, setActiveJournal] = useState<JournalKind>(initialRecordingTarget ? 'score' : 'practice');
+  const [journal, setActiveJournal] = useState<JournalKind>(initialRecordingTarget || showScoreInitially ? 'score' : 'practice');
   const isOwner = isFeaturedSongManager(session?.alias);
   const activeJournal = session ? (journal === 'roadshow' && !isOwner ? 'practice' : journal) : 'score';
   const [practiceAt, setPracticeAt] = useState(localDateTime);
@@ -152,10 +156,9 @@ const SongDetailPanel = ({
   const [recordingCount, setRecordingCount] = useState(0);
   const [isRecordingPlaying, setIsRecordingPlaying] = useState(false);
   const [recordingWaveform, setRecordingWaveform] = useState<RecordingWaveform | null>(null);
-  const recordingsRef = useRef<SongRecordingsHandle>(null);
   useEffect(() => {
     if (initialRecordingTarget) void recordingsRef.current?.openTrimTarget(initialRecordingTarget);
-  }, [initialRecordingTarget]);
+  }, [initialRecordingTarget, recordingsRef]);
   const recordingFileRef = useRef<HTMLInputElement>(null);
   const scoreFileRef = useRef<HTMLInputElement>(null);
   const formRef = useRef<HTMLDivElement>(null);
@@ -659,7 +662,9 @@ const SongDetailPanel = ({
             showWaveform={scoreViewerOpen}
             onWaveformChange={setRecordingWaveform}
             onSeparateRecording={(recording) => setVocalSeparation({ recording })}
-            onOpenRecordingBoard={onOpenRecordingRanking}
+            onOpenTrim={onOpenTrim}
+            onResumeTrim={onResumeTrim}
+            onStartPlayback={onStartRecordingPlayback}
           />
         )}
         {isOwner && session && <SongPerformanceControls key={song.id} song={song} session={session} latestRoadshow={getLatestRoadshow(roadshows) ?? null} singState={roadshowSingState} ready={roadshowSingCountsReady} onRoadshowRecorded={onRoadshowRecorded} />}

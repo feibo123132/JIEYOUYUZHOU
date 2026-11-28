@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  audioMarkerColor, audioMarkerEnd, getAudioMarkerTopic, getFalsettoQuality, getHighlightQuality, getMarkerFalsettoScore, isAudioMarkerSpan, loadLegacyAudioMarkers, parseAudioMarkers, snapAudioMarkerTime,
+  audioMarkerColor, audioMarkerEnd, getAudioMarkerTopic, getFalsettoQuality, getHighlightQuality, getMarkerFalsettoScore, isAudioMarkerSpan, loadLegacyAudioMarkers, parseAudioMarkers, setRecordingOpeningMarker, snapAudioMarkerTime,
 } from '../src/components/SongRequest/audioMarkers.ts';
 
 test('片段假音指数的六档边界和标记颜色', () => {
@@ -44,6 +44,22 @@ test('reads legacy timestamp markers and round-trips a marker note and color', (
 
   const edited = [{ ...markers[0], topic: '副歌入口', note: '这句进得太急了\n下次多留半拍', color: '#fda4af' }, markers[1]];
   assert.deepEqual(parseAudioMarkers(JSON.stringify(edited), 30), edited);
+});
+
+test('好戏在后头选用黄色，重载后只保留一个默认定位点，并可取消', () => {
+  const markers = parseAudioMarkers('[0, 7, {"time":9,"end":10}]', 30);
+  const enabled = setRecordingOpeningMarker(markers, 0, true);
+  assert.equal(enabled[0].openHere, true);
+  assert.equal(audioMarkerColor(enabled[0]), '#fcd34d');
+  assert.deepEqual(setRecordingOpeningMarker(enabled, 9, true), enabled);
+
+  const moved = setRecordingOpeningMarker(enabled, 7, true);
+  const reloaded = parseAudioMarkers(JSON.stringify(moved), 30);
+  assert.deepEqual(reloaded, moved);
+  assert.deepEqual(reloaded.filter(marker => marker.openHere).map(marker => marker.time), [7]);
+  assert.equal(reloaded[0].openHere, false);
+  const disabled = setRecordingOpeningMarker(reloaded, 7, false);
+  assert.equal(parseAudioMarkers(JSON.stringify(disabled), 30).some(marker => marker.openHere), false);
 });
 
 test('空白主题跟随假音品质，手填或清空的主题在重载后保留', () => {

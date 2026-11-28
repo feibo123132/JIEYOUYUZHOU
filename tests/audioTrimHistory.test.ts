@@ -13,7 +13,7 @@ test('片段评论把选区的起点与终点一起写进标记', () => {
   assert.match(source, /disabled=\{!canCommentSelection\}/);
   // 「用当前选区」把已有评论改成新范围。
   assert.match(source, /const retargetMarker = \(from: number\) => \{/);
-  assert.match(source, /marker\.time === from \? \{ \.\.\.marker, time, end: spanEnd \}/);
+  assert.match(source, /marker\.time === from\s*\?\s*\{ \.\.\.marker, time, end: spanEnd\b/);
 });
 
 test('两个增益都记进同一摞可撤回的历史', () => {

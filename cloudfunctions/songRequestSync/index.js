@@ -953,14 +953,19 @@ function createHandler(store) {
         const gain = request.recording.gain ?? recordings[index]?.gain;
         // 旧客户端保存裁剪时可能省略评论字段。百分制优先，显式 null 可以清除评分。
         const markersByTime = new Map((existingMarkers ?? []).map(marker => [marker.time, marker]));
+        const hasNewOpeningMarker = request.recording.markers?.some(marker => marker.openHere);
         const markers = request.recording.markers?.map(({ falsettoScore, falsettoScore100, ...marker }) => {
           const previous = markersByTime.get(marker.time);
           const score = falsettoScore100 === undefined ? previous?.falsettoScore100 : falsettoScore100;
           const legacyScore = falsettoScore === undefined ? previous?.falsettoScore : falsettoScore;
+          const end = marker.end ?? previous?.end;
+          const opening = marker.openHere ?? previous?.openHere;
+          const openHere = opening && (end !== undefined || (hasNewOpeningMarker && !marker.openHere)) ? false : opening;
           return {
             ...marker,
             ...(marker.topic === undefined && previous?.topic !== undefined ? { topic: previous.topic } : {}),
-            ...(marker.end === undefined && previous?.end !== undefined ? { end: previous.end } : {}),
+            ...(end === undefined ? {} : { end }),
+            ...(openHere === undefined ? {} : { openHere }),
             ...(score !== undefined ? { falsettoScore100: score } : legacyScore === undefined ? {} : { falsettoScore: legacyScore }),
             ...(marker.highlightScore === undefined && previous?.highlightScore !== undefined ? { highlightScore: previous.highlightScore } : {}),
           };

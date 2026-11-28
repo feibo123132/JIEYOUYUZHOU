@@ -1,5 +1,4 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Download, Loader2, Mic2, Pause, Play, RefreshCw, Scissors, Trash2, Waves } from 'lucide-react';
 import type { Song } from './songCatalog';
 import type { SongRecordSession } from './songRecords';
@@ -15,11 +14,10 @@ import {
   readSongRecordingBlob, resolveSongRecordingUrl, saveCloudSongRecording, uploadSongRecordingFile,
 } from './songRequestCloud';
 import { decodeAudioBlob, downloadBlob, encodeAudioClipToWav, formatDuration, formatFileSize as formatRecordingSize, getAudioContext } from './audioClipping';
-import AudioTrimDialog, { type AudioTrimPosition } from './AudioTrimDialog';
-import type { RecordingBoard } from './songRequest';
+import type { AudioTrimChanges, AudioTrimPosition } from './AudioTrimDialog';
 import type { VocalRecordingSource } from './VocalSeparationDialog';
-import { loadLegacyAudioMarkers, type AudioMarker } from './audioMarkers';
-import { hasRecordingGain, sameRecordingGain, scheduleAudioGain, type RecordingGain } from './audioGain';
+import { loadLegacyAudioMarkers } from './audioMarkers';
+import { hasRecordingGain, sameRecordingGain, scheduleAudioGain } from './audioGain';
 import { buildPlaybackPeaks, joinedPosition, playbackDuration, probePlayback, slicePlayback, type RecordingWaveform } from './recordingPlayback';
 
 export interface RecordingTrimTarget {
@@ -28,10 +26,17 @@ export interface RecordingTrimTarget {
   position?: AudioTrimPosition;
 }
 
+export interface DecodedRecordingTrimTarget extends RecordingTrimTarget {
+  buffer: AudioBuffer;
+}
+
 export interface SongRecordingsHandle {
   upload: (file: File) => Promise<void>;
   openTrimPicker: () => void;
   openTrimTarget: (target: RecordingTrimTarget) => Promise<void>;
+  getRecording: (id: string) => SongRecording | undefined;
+  saveTrim: (target: DecodedRecordingTrimTarget, clip: AudioTrimChanges) => boolean;
+  rateRecording: (id: string, score: number) => boolean;
   toggleScorePlayback: () => Promise<string | undefined>;
   /** 切到练习 / 路演时在顶部挂一个「停止」按钮，不用切回谱子就能掐掉播放。 */
   stopPlayback: () => void;
@@ -48,11 +53,13 @@ interface SongRecordingsProps {
   showWaveform?: boolean;
   onWaveformChange?: (waveform: RecordingWaveform | null) => void;
   onSeparateRecording: (source: VocalRecordingSource) => void;
-  onOpenRecordingBoard?: (board: RecordingBoard, target: RecordingTrimTarget) => void;
+  onOpenTrim: (target: DecodedRecordingTrimTarget, replace?: boolean) => void;
+  onResumeTrim: (recordingId?: string) => boolean;
+  onStartPlayback: () => void;
 }
 
 const fileNameOf = (file: File) => file.name.replace(/\.[^.]+$/, '').trim() || '录音';
-const recordingNoteKey = (alias: string | undefined, recordingId: string) => (
+export const recordingNoteKey = (alias: string | undefined, recordingId: string) => (
   `jieyou-recording-note-v1:${JSON.stringify([alias?.trim().toLowerCase() ?? '', recordingId])}`
 );
 
@@ -114,7 +121,8 @@ const readAudioDuration = (file: File): Promise<number> => new Promise((resolve,
 });
 
 const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
-  song, session, canManage, onCountChange, onPlayingChange, showWaveform, onWaveformChange, onSeparateRecording, onOpenRecordingBoard,
+  song, session, canManage, onCountChange, onPlayingChange, showWaveform, onWaveformChange, onSeparateRecording,
+  onOpenTrim, onResumeTrim, onStartPlayback,
 }, ref) => {
   const [recordings, setRecordings] = useState<SongRecording[]>(() => loadRecordingCache(window.localStorage, session?.alias ?? null));
   const [busy, setBusy] = useState('');
@@ -123,9 +131,13 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [expandedScoreHistory, setExpandedScoreHistory] = useState<string | null>(null);
   const [selectedRecordingId, setSelectedRecordingId] = useState<string | null>(null);
-  const [trimming, setTrimming] = useState<(RecordingTrimTarget & { buffer: AudioBuffer }) | null>(null);
-  const [trimMinimized, setTrimMinimized] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const trimRequestRef = useRef(0);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; trimRequestRef.current += 1; };
+  }, []);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   /** 解码后的音频只留最近一条：播放和裁剪共用，省掉重复解码。 */
@@ -278,6 +290,10 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
         if (payload.markers?.some(({ highlightScore }, index) => highlightScore !== undefined
           && highlightScore !== remote?.markers?.[index]?.highlightScore)) {
           throw new Error('RECORDING_HIGHLIGHT_UNSUPPORTED');
+        }
+        if (payload.markers?.some(({ openHere }, index) => openHere !== undefined
+          && openHere !== remote?.markers?.[index]?.openHere)) {
+          throw new Error('RECORDING_OPENING_MARKER_UNSUPPORTED');
         }
         if (payload.gain !== undefined && !sameRecordingGain(payload.gain, remote?.gain)) {
           throw new Error('RECORDING_GAIN_UNSUPPORTED');
@@ -488,6 +504,7 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
    * 存过增益的录音才走 Web Audio —— <audio> 的 volume 上限是 1，抬不动电平。
    */
   const playRecording = async (recording: SongRecording, position = 0) => {
+    onStartPlayback();
     // 必须在 await 之前、在这个点击手势里把媒体元素解一次锁（iOS 的硬要求）。
     unlockAudioElement();
     stopPlayback();
@@ -643,8 +660,9 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
   }, [getPlaybackBuffer, onWaveformChange, selectedParts, selectedRecording, showWaveform]);
 
   const openTrim = async (recording: SongRecording, markerTime?: number, position?: AudioTrimPosition) => {
-    if (trimming) {
-      setTrimMinimized(false);
+    const request = ++trimRequestRef.current;
+    if (markerTime === undefined && !position && onResumeTrim(recording.id)) {
+      setBusy(current => current === '正在读取音频波形…' ? '' : current);
       return;
     }
     stopPlayback();
@@ -652,14 +670,13 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
     try {
       // 刚播放过就直接复用已解码的缓冲，弹窗打开瞬间出波形。
       const cached = bufferCacheRef.current?.id === recording.id ? bufferCacheRef.current.buffer : null;
-      if (cached) { setTrimming({ recording, buffer: cached, markerTime, position }); return; }
-      setBusy('正在读取音频波形…');
-      const buffer = await getPlaybackBuffer(recording);
-      setTrimming(current => current ?? { recording, buffer, markerTime, position });
+      if (!cached) setBusy('正在读取音频波形…');
+      const buffer = cached ?? await getPlaybackBuffer(recording);
+      if (request === trimRequestRef.current) onOpenTrim({ recording, buffer, markerTime, position }, true);
     } catch (error) {
-      setMessage(mapSongRecordingError(error));
+      if (request === trimRequestRef.current) setMessage(mapSongRecordingError(error));
     } finally {
-      setBusy('');
+      if (request === trimRequestRef.current) setBusy('');
     }
   };
 
@@ -720,16 +737,14 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
     if (!buffer) buffer = await decodeAudioBlob(file).catch(() => null);
     if (buffer) {
       bufferCacheRef.current = { id, buffer };
-      const decodedBuffer = buffer;
-      setTrimming(current => current ?? { recording, buffer: decodedBuffer });
+      if (mountedRef.current) onOpenTrim({ recording, buffer });
     } else setMessage('已保存到本机；这段格式画不出波形，暂时不能精细裁剪，但可以直接播放。');
 
     // ③ 再异步上云；成功前这段录音一直是「仅在本机」，可随时手动重试。
     void syncRecording(id, recording);
   };
 
-  const saveTrim = (clip: { start: number; end: number; cuts: AudioCut[]; gain?: RecordingGain; markers?: AudioMarker[] }) => {
-    if (!trimming) return false;
+  const saveTrim = (trimming: DecodedRecordingTrimTarget, clip: AudioTrimChanges) => {
     // 裁剪期间录音可能已经上传完成，必须并到最新那条记录上，避免把 fileID 冲掉。
     const latest = recordingsRef.current.find((item) => item.id === trimming.recording.id);
     if (!latest) return false;
@@ -832,6 +847,9 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
 
   useImperativeHandle(ref, () => ({
     upload,
+    getRecording: id => recordingsRef.current.find(item => item.id === id),
+    saveTrim,
+    rateRecording,
     openTrimTarget: ({ recording, markerTime, position }) => {
       const current = recordingsRef.current.find(item => item.id === recording.id);
       const target = current && (current.pendingSync || current.updatedAt > recording.updatedAt)
@@ -867,15 +885,15 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
       playhead.current = { id: selectedRecording.id, position };
     },
     openTrimPicker: () => {
-      if (trimming) { setTrimMinimized(false); return; }
+      if (onResumeTrim()) return;
       if (!songRecordings.length) { setMessage('请先上传一段录音，再进入裁剪。'); return; }
       if (songRecordings.length === 1) { void openTrim(songRecordings[0]); return; }
       setMessage('这首歌有多段录音，请在下方列表里选择要裁剪的那一段。');
       document.getElementById(`recording-list-${song.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     },
-  }), [songRecordings, session, canManage, trimming, selectedRecording, selectedParts]);
+  }));
 
-  if (!songRecordings.length && !busy && !message && !trimming) return null;
+  if (!songRecordings.length && !busy && !message) return null;
 
   // 批量补传包含「已上传音频、只差元数据」的那几条，和单条的「重试同步」保持同一口径。
   const pendingCount = songRecordings.filter((item) => item.pendingSync).length;
@@ -1017,38 +1035,6 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
 
       {message && <p role="status" className="mt-2 text-xs leading-5 text-amber-200/85">{message}</p>}
 
-      {trimming && (
-        <AudioTrimDialog
-          recordingTitle={trimming.recording.title}
-          buffer={trimming.buffer}
-          initialStart={trimming.recording.clipStart}
-          initialEnd={trimming.recording.clipEnd}
-          initialCuts={trimming.recording.cuts}
-          initialGain={trimming.recording.gain}
-          noteStorageKey={recordingNoteKey(session?.alias, trimming.recording.id)}
-          initialScore={trimming.recording.score}
-          initialMarkerTime={trimming.markerTime}
-          initialPosition={trimming.position}
-          onScoreChange={score => rateRecording(trimming.recording.id, score)}
-          onOpenRecordingBoard={onOpenRecordingBoard && ((board, position) => {
-            const recording = recordingsRef.current.find(item => item.id === trimming.recording.id) ?? trimming.recording;
-            onOpenRecordingBoard(board, { recording, position });
-          })}
-          initialMarkers={trimming.recording.markers ?? loadLegacyAudioMarkers(
-            window.localStorage, session?.alias ?? '', trimming.recording.id, trimming.buffer.duration,
-          )}
-          minimized={trimMinimized}
-          onMinimize={() => setTrimMinimized(true)}
-          onCancel={() => setTrimming(null)}
-          onSave={saveTrim}
-        />
-      )}
-      {trimming && trimMinimized && createPortal(
-        <button type="button" onClick={() => setTrimMinimized(false)} className="fixed bottom-5 right-5 z-[85] inline-flex h-11 items-center gap-2 rounded-full border border-orange-200/30 bg-[#211814] px-4 text-sm font-bold text-orange-100 shadow-lg hover:bg-[#33221a]">
-          <Scissors aria-hidden="true" className="h-4 w-4" />返回录音
-        </button>,
-        document.body,
-      )}
     </section>
   );
 });

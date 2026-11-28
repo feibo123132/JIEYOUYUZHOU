@@ -460,6 +460,7 @@ const validateRecording = (value) => {
   if (value.markers !== undefined) {
     if (!Array.isArray(value.markers)) throw new Error('INVALID_RECORDING');
     const times = new Set();
+    let hasOpeningMarker = false;
     markers = value.markers.map((marker) => {
       if (!marker || !Number.isFinite(marker.time) || marker.time < 0 || marker.time > duration
         || times.has(marker.time) || typeof marker.note !== 'string'
@@ -475,6 +476,12 @@ const validateRecording = (value) => {
       const falsettoScore = marker.falsettoScore;
       const falsettoScore100 = marker.falsettoScore100;
       const highlightScore = marker.highlightScore;
+      const openHere = marker.openHere;
+      if (openHere !== undefined && typeof openHere !== 'boolean') throw new Error('INVALID_RECORDING');
+      if (openHere) {
+        if (hasOpeningMarker || marker.end !== undefined) throw new Error('INVALID_RECORDING');
+        hasOpeningMarker = true;
+      }
       if (falsettoScore !== undefined && (marker.end === undefined
         || (falsettoScore !== null && (!Number.isInteger(falsettoScore) || falsettoScore < 1 || falsettoScore > 10)))) {
         throw new Error('INVALID_RECORDING');
@@ -491,6 +498,7 @@ const validateRecording = (value) => {
       return {
         time: marker.time, note: marker.note, color: marker.color.toLowerCase(),
         ...(marker.end === undefined ? {} : { end: marker.end }),
+        ...(openHere === undefined ? {} : { openHere }),
         ...(marker.topic === undefined ? {} : { topic: marker.topic }),
         ...(falsettoScore100 !== undefined ? { falsettoScore100 } : falsettoScore === undefined ? {} : { falsettoScore }),
         ...(highlightScore === undefined ? {} : { highlightScore }),

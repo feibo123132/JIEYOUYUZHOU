@@ -17,6 +17,8 @@ export interface AudioMarker {
   time: number;
   /** 区间终点（秒）。缺省表示点标记。 */
   end?: number;
+  /** 打开录音时的默认定位点。false 表示明确取消。 */
+  openHere?: boolean;
   /** null 表示用户清空了自动主题。 */
   topic?: string | null;
   /** 旧版 1–10 分制。 */
@@ -30,6 +32,7 @@ export interface AudioMarker {
 }
 
 export const DEFAULT_AUDIO_MARKER_COLOR = AUDIO_MARKER_COLORS[0].value;
+export const OPENING_AUDIO_MARKER_COLOR = AUDIO_MARKER_COLORS[1].value;
 export const SEGMENT_SCORE_MAX = 100;
 export const HIGHLIGHT_SCORE_MIN = 80;
 
@@ -107,6 +110,15 @@ export const isAudioMarkerSpan = (marker: Pick<AudioMarker, 'time' | 'end'>) => 
   typeof marker.end === 'number' && marker.end - marker.time >= MIN_AUDIO_MARKER_SPAN
 );
 
+export const setRecordingOpeningMarker = (markers: AudioMarker[], time: number, enabled: boolean): AudioMarker[] => {
+  if (!markers.some(marker => marker.time === time && marker.end === undefined)) return markers;
+  return markers.map(marker => {
+    if (enabled && marker.time === time) return { ...marker, openHere: true, color: OPENING_AUDIO_MARKER_COLOR };
+    if (marker.openHere && (enabled || marker.time === time)) return { ...marker, openHere: false };
+    return marker;
+  });
+};
+
 export const normalizeAudioMarkers = (entries: unknown, duration: number): AudioMarker[] => {
   if (!Array.isArray(entries)) return [];
 
@@ -127,6 +139,7 @@ export const normalizeAudioMarkers = (entries: unknown, duration: number): Audio
     markers.set(time, {
       time,
       ...(end === undefined ? {} : { end }),
+      ...(details?.openHere === false || (details?.openHere === true && end === undefined) ? { openHere: details.openHere } : {}),
       ...(details?.topic === null || typeof details?.topic === 'string' ? { topic: details.topic } : {}),
       ...(end === undefined ? {} : score),
       ...(end !== undefined && (highlightScore === null || isHighlightScore(highlightScore)) ? { highlightScore } : {}),

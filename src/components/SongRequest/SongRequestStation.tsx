@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft, ArrowLeftRight, ArrowUpDown, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Disc3, Eye, Guitar,
-  GripVertical, Library, ListMusic, ListOrdered, LogIn, LogOut, Menu, Mic2, PenLine, Play, Plus, RotateCcw, Search, SlidersHorizontal, Sparkles, Target, Trash2, Trophy, Upload, UserRound, X,
+  GripVertical, Library, ListMusic, ListOrdered, LogIn, LogOut, Menu, Mic2, PenLine, Play, Plus, RotateCcw, Scissors, Search, SlidersHorizontal, Sparkles, Target, Trash2, Trophy, Upload, UserRound, X,
 } from 'lucide-react';
 import useAppStore from '../../store/appStore';
 import { SONGS, type Song } from './songCatalog';
@@ -12,7 +13,7 @@ import {
   moveCatalogArtist, moveCatalogSong, removeCatalogArtist, removeCatalogSong, saveEditableCatalog, saveRoadshowSingCounts, saveSungVoteCounts, saveVoteCounts,
   orderPersonalRankingItems, paginateRankingItems, RECORDING_BOARD_LABELS, shuffleSongs, sortCatalogByMatchScore, togglePersonalRankingReverse,
   updateCatalogSong, upgradeEditableCatalog,
-  type EditableCatalog, type PracticeBoard, type RankingDisplayMode, type VoteCounts, type VoteRequesters,
+  type EditableCatalog, type PracticeBoard, type RankingDisplayMode, type RecordingBoard, type VoteCounts, type VoteRequesters,
 } from './songRequest';
 import {
   collectUsedRecognitionSongIds, createRoadshowSong, deduplicateRoadshowSongs, findSongAppearances, getLatestRoadshow, groupSongsByArtist, parseRoadshowCache,
@@ -27,9 +28,10 @@ import {
 } from './songRequestCloud';
 import RoadshowPanel, { type RoadshowEditorTab } from './RoadshowPanel';
 import SongDetailPanel from './SongDetailPanel';
-import type { RecordingTrimTarget } from './SongRecordingPanel';
+import { recordingNoteKey, type DecodedRecordingTrimTarget, type RecordingTrimTarget, type SongRecordingsHandle } from './SongRecordingPanel';
+import AudioTrimDialog, { type AudioTrimDialogHandle, type AudioTrimPosition } from './AudioTrimDialog';
 import { formatMarkerTime } from './audioClipping';
-import { getFalsettoQuality, getHighlightQuality, getMarkerFalsettoScore, SEGMENT_SCORE_MAX } from './audioMarkers';
+import { getFalsettoQuality, getHighlightQuality, getMarkerFalsettoScore, loadLegacyAudioMarkers, SEGMENT_SCORE_MAX, type AudioMarker } from './audioMarkers';
 import {
   collectRecordingScores, collectSegmentScores, isRecordingScore, loadRecordingCache, mergeSongRecordings, parseSongRecordings,
   type SegmentRankingScore, type SongRecording,
@@ -320,6 +322,16 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
   const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
   const [selectedSong, setSelectedSong] = useState<Song | null>(null);
   const [recordingTrimTarget, setRecordingTrimTarget] = useState<RecordingTrimTarget | null>(null);
+  const [activeRecordingTrim, setActiveRecordingTrim] = useState<{
+    key: number;
+    song: Song;
+    target: DecodedRecordingTrimTarget;
+    initialMarkers: AudioMarker[];
+    minimized: boolean;
+  } | null>(null);
+  const recordingTrimKey = useRef(0);
+  const trimDialogRef = useRef<AudioTrimDialogHandle>(null);
+  const recordingsRef = useRef<SongRecordingsHandle>(null);
   const songDetailReturnScrollRef = useRef<number | null>(null);
   // Keep the source tab while the archive panel is unmounted for song details.
   const [roadshowEditorTab, setRoadshowEditorTab] = useState<RoadshowEditorTab>('performance');
@@ -1229,6 +1241,61 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
     songDetailReturnScrollRef.current = typeof window === 'undefined' ? null : window.scrollY;
     setRecordingTrimTarget(trimTarget);
     setSelectedSong(song);
+  };
+  const openRecordingTrim = (song: Song, target: DecodedRecordingTrimTarget, replace = false) => {
+    const current = trimDialogRef.current;
+    if (current && (!replace || !current.requestClose())) return;
+    const { recording, buffer } = target;
+    setActiveRecordingTrim({
+      key: ++recordingTrimKey.current,
+      song,
+      target,
+      initialMarkers: recording.markers ?? loadLegacyAudioMarkers(
+        window.localStorage, songRecordSession?.alias ?? '', recording.id, buffer.duration,
+      ),
+      minimized: false,
+    });
+  };
+  const restoreRecordingTrim = () => {
+    if (!activeRecordingTrim) return;
+    if (gameOpen) closeListeningGame();
+    if (selectedSong?.id !== activeRecordingTrim.song.id || inquiriesOpen || tagDirectoryOpen) {
+      setInquiriesOpen(false);
+      setTagDirectoryOpen(false);
+      openSongDetail(activeRecordingTrim.song);
+    }
+    setActiveRecordingTrim({ ...activeRecordingTrim, minimized: false });
+  };
+  const resumeRecordingTrim = (recordingId?: string) => {
+    if (!activeRecordingTrim || activeRecordingTrim.song.id !== selectedSong?.id) return false;
+    if (recordingId && activeRecordingTrim.target.recording.id !== recordingId) return false;
+    restoreRecordingTrim();
+    return true;
+  };
+  const openRecordingRanking = (board: RecordingBoard, position: AudioTrimPosition) => {
+    if (!activeRecordingTrim) return;
+    const { song, target } = activeRecordingTrim;
+    const recording = recordingsRef.current?.getRecording(target.recording.id) ?? target.recording;
+    setRecordingRankingReturn({
+      song,
+      target: { recording, position },
+      section: activeSection,
+      artist: selectedArtist,
+      rankingView,
+      rankingBoard: personalRankingBoard,
+      rankingArtist: personalRankingArtist,
+      scrollY: songDetailReturnScrollRef.current,
+    });
+    setActiveRecordingTrim(null);
+    setPracticeRankingReturnSongId(null);
+    setPersonalRankingBoard(board);
+    setPersonalRankingPage(1);
+    setSelectedSong(null);
+    setSelectedArtist(null);
+    setPersonalRankingArtist(null);
+    setRankingView('personal');
+    setActiveSection('ranking');
+    window.scrollTo({ top: 0, behavior: 'auto' });
   };
   const openSegmentRating = (song: Song, rating: SegmentRankingScore) => {
     const recording = recordingLibrary.find(item => item.id === rating.recordingId);
@@ -2366,29 +2433,68 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
   const otherShowcaseLabel = otherShowcase === 'audience' ? '观众点歌' : '热门歌曲';
   const showBackButton = canReturnToUniverse || activeSection !== null || Boolean(selectedSong || tagDirectoryOpen || inquiriesOpen);
 
-  if (gameOpen) return <>
-    {loginDialogOpen && <SongRequestEntryDialog
-      onClose={() => setLoginDialogOpen(false)}
-      onGuest={() => setLoginDialogOpen(false)}
-      onAuthenticated={() => setLoginDialogOpen(false)}
-    />}
-    <ListeningGamePage
-    session={songRecordSession}
-    manager={canManageFeaturedSongs}
-    songs={catalogSongs}
-    assignments={quizAssignments}
-    initialRoomId={new URL(window.location.href).searchParams.get('game')}
-    onLogin={() => setLoginDialogOpen(true)}
-    onBack={() => {
-      const url = new URL(window.location.href);
-      url.searchParams.delete('game');
-      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
-      setActiveSection(canManageFeaturedSongs ? 'quiz' : null);
-      setGameOpen(false);
-    }}
-  /></>;
+  const closeListeningGame = () => {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('game');
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+    setActiveSection(canManageFeaturedSongs ? 'quiz' : null);
+    setGameOpen(false);
+  };
 
-  return (
+  // 裁剪试听随点歌台保留，切换歌曲和列表时保持同一个编辑器。
+  const recordingTrimOverlay = activeRecordingTrim && (() => {
+    const { key, target, minimized, initialMarkers } = activeRecordingTrim;
+    const { recording, buffer, markerTime, position } = target;
+    return <>
+      <AudioTrimDialog
+        key={key}
+        ref={trimDialogRef}
+        recordingTitle={recording.title}
+        buffer={buffer}
+        initialStart={recording.clipStart}
+        initialEnd={recording.clipEnd}
+        initialCuts={recording.cuts}
+        initialGain={recording.gain}
+        initialMarkers={initialMarkers}
+        initialMarkerTime={markerTime}
+        initialPosition={position}
+        initialScore={recording.score}
+        noteStorageKey={recordingNoteKey(songRecordSession?.alias, recording.id)}
+        onScoreChange={score => recordingsRef.current?.rateRecording(recording.id, score) ?? false}
+        onOpenRecordingBoard={openRecordingRanking}
+        minimized={minimized}
+        onMinimize={() => setActiveRecordingTrim({ ...activeRecordingTrim, minimized: true })}
+        onPlay={() => recordingsRef.current?.stopPlayback()}
+        onCancel={() => setActiveRecordingTrim(null)}
+        onSave={clip => recordingsRef.current?.saveTrim(target, clip) ?? false}
+      />
+      {minimized && createPortal(
+        <button type="button" onClick={restoreRecordingTrim} className="fixed bottom-5 right-5 z-[85] inline-flex h-11 items-center gap-2 rounded-full border border-orange-200/30 bg-[#211814] px-4 text-sm font-bold text-orange-100 shadow-lg hover:bg-[#33221a]">
+          <Scissors aria-hidden="true" className="h-4 w-4" />返回录音
+        </button>,
+        document.body,
+      )}
+    </>;
+  })();
+
+  const stationPage = gameOpen ? (
+    <>
+      {loginDialogOpen && <SongRequestEntryDialog
+        onClose={() => setLoginDialogOpen(false)}
+        onGuest={() => setLoginDialogOpen(false)}
+        onAuthenticated={() => setLoginDialogOpen(false)}
+      />}
+      <ListeningGamePage
+        session={songRecordSession}
+        manager={canManageFeaturedSongs}
+        songs={catalogSongs}
+        assignments={quizAssignments}
+        initialRoomId={new URL(window.location.href).searchParams.get('game')}
+        onLogin={() => setLoginDialogOpen(true)}
+        onBack={closeListeningGame}
+      />
+    </>
+  ) : (
     <main className={`relative z-20 min-h-screen text-white ${popularImmersive ? 'h-screen overflow-hidden bg-transparent' : 'overflow-y-auto bg-[radial-gradient(circle_at_15%_0%,rgba(249,115,22,.14),transparent_30%),radial-gradient(circle_at_88%_18%,rgba(124,58,237,.12),transparent_28%)] px-4 py-5 sm:px-7 lg:px-10 lg:py-8'}`}>
       <div className="pointer-events-none fixed inset-0 opacity-[.16] [background-image:linear-gradient(rgba(255,255,255,.035)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.035)_1px,transparent_1px)] [background-size:42px_42px]" />
       {loginDialogOpen && (
@@ -2507,6 +2613,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
 
         {inquiriesOpen && canManageFeaturedSongs && songRecordSession ? <InquiryPage session={songRecordSession} /> : tagDirectoryOpen && canManageFeaturedSongs ? <TagDirectory songs={catalogSongs} session={songRecordSession} /> : selectedSong ? (
           <SongDetailPanel
+            key={selectedSong.id}
             song={selectedSong}
             records={songRecords}
             roadshows={roadshowArchives}
@@ -2534,27 +2641,11 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
               window.scrollTo({ top: 0, behavior: 'auto' });
             }}
             initialRecordingTarget={recordingTrimTarget ?? undefined}
-            onOpenRecordingRanking={(board, target) => {
-              setRecordingRankingReturn({
-                song: selectedSong,
-                target,
-                section: activeSection,
-                artist: selectedArtist,
-                rankingView,
-                rankingBoard: personalRankingBoard,
-                rankingArtist: personalRankingArtist,
-                scrollY: songDetailReturnScrollRef.current,
-              });
-              setPracticeRankingReturnSongId(null);
-              setPersonalRankingBoard(board);
-              setPersonalRankingPage(1);
-              setSelectedSong(null);
-              setSelectedArtist(null);
-              setPersonalRankingArtist(null);
-              setRankingView('personal');
-              setActiveSection('ranking');
-              window.scrollTo({ top: 0, behavior: 'auto' });
-            }}
+            recordingsRef={recordingsRef}
+            showScoreInitially={activeRecordingTrim?.song.id === selectedSong.id}
+            onOpenTrim={(target, replace) => openRecordingTrim(selectedSong, target, replace)}
+            onResumeTrim={resumeRecordingTrim}
+            onStartRecordingPlayback={() => trimDialogRef.current?.stopPlayback()}
             roadshowSingState={{ roadshowSingCounts, roadshowSingCountsByLocation }}
             roadshowSingCountsReady={roadshowSingCountsReady}
             onRoadshowRecorded={(state) => { ++roadshowSingSyncVersionRef.current; applyRoadshowSingState(state); }}
@@ -3474,6 +3565,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
       )}
     </main>
   );
+  return <>{recordingTrimOverlay}{stationPage}</>;
 };
 
 const SongAssistant = ({ audience, query, displayMode, barrageMode, intimateMode, fillMode, onQueryChange, onResetSearch, onDisplayModeChange, onBarrageModeChange, onIntimateModeChange, onFillModeChange, onShowPopular, onSwitchShowcase, onShuffleAudience, onManageAudience, audienceSongFilter, onToggleAudienceSongFilter, onClose }: {
