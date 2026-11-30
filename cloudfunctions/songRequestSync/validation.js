@@ -241,7 +241,10 @@ const validateSongRecord = (value) => {
     if (value.stoolOffline !== undefined) cleanOptionalText(value.stoolOffline, 1000, 'INVALID_SONG_RECORD');
     if (value.needsMorePractice !== undefined && typeof value.needsMorePractice !== 'boolean') throw new Error('INVALID_SONG_RECORD');
     if (value.needsImprovement !== undefined && typeof value.needsImprovement !== 'boolean') throw new Error('INVALID_SONG_RECORD');
-    if (value.singingMoods !== undefined && (!Array.isArray(value.singingMoods) || value.singingMoods.length > 9 || !value.singingMoods.every((mood) => ['快乐', '感动', '想哭', '爽歌', '舒服', '欢快', '音色', '歌词', '爆款'].includes(mood)))) throw new Error('INVALID_SONG_RECORD');
+    const allowedSingingMoods = ['欢快', '感动', '爆款', '爽歌', '音色', '歌词', '舒服', '意外之喜', '妙手回春', '快乐', '想哭'];
+    if (value.singingMoods !== undefined && (!Array.isArray(value.singingMoods)
+      || value.singingMoods.length > allowedSingingMoods.length
+      || !value.singingMoods.every(mood => allowedSingingMoods.includes(mood)))) throw new Error('INVALID_SONG_RECORD');
     return {
       ...base,
       kind: 'practice',
@@ -449,11 +452,14 @@ const validateRecording = (value) => {
       }
       ids.add(rating.id);
       if (rating.ratedAt === undefined) {
-        if (rating.id !== `legacy-${rating.score}`) throw new Error('INVALID_RECORDING');
+        if (rating.id !== `legacy-${rating.score}` || rating.firstRatedAt !== undefined) throw new Error('INVALID_RECORDING');
         return { id: rating.id, score: rating.score };
       }
       const ratedAt = new Date(cleanIsoTime(rating.ratedAt, 'INVALID_RECORDING')).toISOString();
-      return { id: rating.id, score: rating.score, ratedAt };
+      const firstRatedAt = rating.firstRatedAt === undefined ? ratedAt
+        : new Date(cleanIsoTime(rating.firstRatedAt, 'INVALID_RECORDING')).toISOString();
+      if (firstRatedAt > ratedAt) throw new Error('INVALID_RECORDING');
+      return { id: rating.id, score: rating.score, ratedAt, ...(firstRatedAt < ratedAt ? { firstRatedAt } : {}) };
     });
   }
   let markers;

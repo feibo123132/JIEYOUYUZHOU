@@ -1207,7 +1207,7 @@ test('个人练习榜支持保留真实名次的倒序展示', async () => {
   assert.match(source, /orderPersonalRankingItems\(ranked, personalRankingMode\)/)
   assert.match(source, /paginateRankingItems\(visiblePersonalRanking, personalRankingPage, PERSONAL_RANKING_PAGE_SIZE\)/)
   assert.match(source, /paginatedPersonalRanking\.items\.map/)
-  assert.match(source, /key=\{`practice-ranking-\$\{personalRankingBoard\}-\$\{personalRankingMode\}-\$\{personalRankingRecordingsOnly\}-\$\{paginatedPersonalRanking\.page\}`\}/)
+  assert.match(source, /key=\{`practice-ranking-\$\{personalRankingBoard\}-\$\{personalRankingMode\}-\$\{personalRankingRecordingsOnly\}-\$\{revivalFilterActive\}-\$\{paginatedPersonalRanking\.page\}`\}/)
   assert.match(source, /getRankingMedalTone\(originalRank - 1, personalRankingPodiumSize\)/)
   assert.match(source, /aria-label="上一页练习榜"/)
   assert.match(source, /aria-label="下一页练习榜"/)

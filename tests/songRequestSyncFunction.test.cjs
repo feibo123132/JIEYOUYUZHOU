@@ -140,16 +140,22 @@ test('recording ratings merge concurrent devices and survive older trim saves an
   const old = { id: 'legacy-87', score: 87 };
   const pc = { id: 'device-pc', score: 95, ratedAt: '2026-11-24T11:00:00.000Z' };
   const phone = { id: 'device-phone', score: 91, ratedAt: '2026-11-24T11:02:00.000Z' };
+  const later = { id: 'later', score: 93, ratedAt: '2026-11-24T12:02:00.000Z' };
+  const separate = { id: 'separate', score: 96, ratedAt: '2026-11-24T13:02:00.001Z' };
   assert.equal((await save({ score: 87 })).recording?.score, 87);
 
   const rated = await Promise.all([save({ scoreHistory: [pc] }), save({ scoreHistory: [old, phone] })]);
   assert.ok(rated.every(result => result.ok));
-  assert.deepEqual((await pull()).scoreHistory, [old, pc, phone]);
+  assert.deepEqual((await pull()).scoreHistory, [old, { ...phone, firstRatedAt: pc.ratedAt }]);
   assert.equal((await pull()).score, 91);
   assert.equal((await save({ score: 87, clipEnd: 20 })).recording?.clipEnd, 20);
   assert.equal((await pull()).score, 91);
   assert.equal((await save({ scoreHistory: [old, pc], clipEnd: 20 })).ok, true);
-  assert.deepEqual((await pull()).scoreHistory, [old, pc, phone]);
+  assert.deepEqual((await pull()).scoreHistory, [old, { ...phone, firstRatedAt: pc.ratedAt }]);
+  assert.equal((await save({ scoreHistory: [later, separate] })).ok, true);
+  assert.equal((await save({ scoreHistory: [pc, phone, later, separate] })).ok, true);
+  assert.deepEqual((await pull()).scoreHistory, [old, { ...later, firstRatedAt: pc.ratedAt }, separate]);
+  assert.equal((await save({ scoreHistory: [{ ...phone, firstRatedAt: later.ratedAt }] })).error, 'INVALID_RECORDING');
   assert.equal((await save({ scoreHistory: [{ ...pc, score: 101 }] })).error, 'INVALID_RECORDING');
   assert.equal((await save({ scoreHistory: [{ ...pc, ratedAt: 'invalid' }] })).error, 'INVALID_RECORDING');
   assert.equal((await save({ scoreHistory: [pc, pc] })).error, 'INVALID_RECORDING');
@@ -1159,7 +1165,7 @@ test('preserves practice markers through save, reload, edit, and clearing', asyn
   const auth = { alias: 'JIEYOU', password: 'guitar-2026' };
   await seedExistingAccount(store, auth);
   for (const [needsMorePractice, needsImprovement] of [[true, false], [false, true], [true, true], [false, false]]) {
-    const singingMoods = needsMorePractice ? ['快乐', '感动'] : needsImprovement ? ['想哭'] : [];
+    const singingMoods = needsMorePractice ? ['快乐', '感动', '妙手回春'] : needsImprovement ? ['想哭', '意外之喜'] : [];
     const normalizedMoods = singingMoods.map(mood => mood === '快乐' ? '欢快' : mood === '想哭' ? '爆款' : mood);
     const record = {
       id: 'practice-markers', kind: 'practice', songId: 'qing-tian', songTitle: '晴天', songArtist: '周杰伦',

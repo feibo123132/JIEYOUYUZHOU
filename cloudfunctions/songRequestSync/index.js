@@ -405,18 +405,42 @@ const updateRecordingWorkspace = (store, id, workspace, update) => (
     : applyWorkspaceRecordingUpdate(workspace, update, value => store.setWorkspace(id, value))
 );
 
+const RECORDING_RERATE_WINDOW_MS = 60 * 60 * 1000;
+const ratingStart = rating => rating.firstRatedAt ?? rating.ratedAt ?? '';
+const compareRatings = (left, right) =>
+  (left.ratedAt ?? '').localeCompare(right.ratedAt ?? '') || left.id.localeCompare(right.id);
+
 const mergeStoredRecordingRatings = (existing, incoming) => {
   const oldRatings = existing?.scoreHistory ?? [];
   if (!oldRatings.length && !incoming?.length) return undefined;
-  const byId = new Map([...(incoming ?? []), ...oldRatings].map(rating => [rating.id, rating]));
+  const byId = new Map();
+  for (const rating of [...(incoming ?? []), ...oldRatings]) {
+    const previous = byId.get(rating.id);
+    byId.set(rating.id, previous && previous.ratedAt === rating.ratedAt && ratingStart(previous) < ratingStart(rating)
+      ? { ...rating, firstRatedAt: previous.firstRatedAt }
+      : rating);
+  }
   const legacyScore = existing?.score;
   if (!oldRatings.length && Number.isInteger(legacyScore) && legacyScore >= 70 && legacyScore <= 100
     && ![...byId.values()].some(rating => rating.score === legacyScore)) {
     const id = `legacy-${legacyScore}`;
     byId.set(id, { id, score: legacyScore });
   }
-  return [...byId.values()].sort((left, right) =>
-    (left.ratedAt ?? '').localeCompare(right.ratedAt ?? '') || left.id.localeCompare(right.id));
+  const ordered = [...byId.values()].sort((left, right) =>
+    ratingStart(left).localeCompare(ratingStart(right)) || compareRatings(left, right));
+  const merged = [];
+  for (const rating of ordered) {
+    const previous = merged.at(-1);
+    if (!rating.ratedAt || !previous?.ratedAt
+      || Date.parse(ratingStart(rating)) - Date.parse(previous.ratedAt) > RECORDING_RERATE_WINDOW_MS) {
+      merged.push(rating);
+      continue;
+    }
+    const latest = compareRatings(previous, rating) > 0 ? previous : rating;
+    const firstRatedAt = ratingStart(previous);
+    merged[merged.length - 1] = firstRatedAt === latest.ratedAt ? latest : { ...latest, firstRatedAt };
+  }
+  return merged;
 };
 const ownerSongScoreSeedPending = () => ({ version: OWNER_SONG_SCORE_SEED_VERSION, status: 'pending' });
 const ownerSongScoreSeedDone = (seededAt) => ({ version: OWNER_SONG_SCORE_SEED_VERSION, status: 'done', seededAt });
@@ -924,7 +948,10 @@ function createHandler(store) {
 
       // 录音：音频由云函数分片写入云存储，元数据与裁剪区间存在 workspace.recordings。
       if (request.action === 'recordings:pull') {
-        const recordings = (workspace.recordings || []).filter((item) => !item.deletedAt);
+        const recordings = (workspace.recordings || []).filter((item) => !item.deletedAt).map(item => {
+          const scoreHistory = mergeStoredRecordingRatings(item);
+          return scoreHistory ? { ...item, scoreHistory, score: scoreHistory.at(-1).score } : item;
+        });
         return { ok: true, recordings };
       }
 

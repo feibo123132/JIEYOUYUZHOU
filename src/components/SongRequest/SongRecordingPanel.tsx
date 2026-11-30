@@ -4,7 +4,7 @@ import type { Song } from './songCatalog';
 import type { SongRecordSession } from './songRecords';
 import { getMatchQuality } from './songRecords';
 import {
-  appendRecordingRating, deleteRecordingBlob, getRecordingBlob, getRecordingScoreHistory, isRecordingScore,
+  appendRecordingRating, deleteRecordingBlob, getRecordingBlob, getRecordingScoreHistory, hasSyncedRecordingRatings, isRecordingScore,
   loadRecordingCache, mergeRecordingRatings, normalizeAudioCuts, parseSongRecordings, putRecordingBlob, RECORDING_CLOUD_LIMIT,
   RECORDING_MAX_BYTES, resolveKeptSegments, saveRecordingCache,
   type AudioCut, type SongRecording,
@@ -299,11 +299,9 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
           throw new Error('RECORDING_GAIN_UNSUPPORTED');
         }
         if (payload.scoreHistory?.length) {
-          const remoteRatings = new Map(remote?.scoreHistory?.map(rating => [rating.id, rating]));
-          if (payload.scoreHistory.some(rating => {
-            const saved = remoteRatings.get(rating.id);
-            return saved?.score !== rating.score || saved?.ratedAt !== rating.ratedAt;
-          })) throw new Error('RECORDING_SCORE_HISTORY_UNSUPPORTED');
+          if (!hasSyncedRecordingRatings(payload.scoreHistory, remote?.scoreHistory ?? [])) {
+            throw new Error('RECORDING_SCORE_HISTORY_UNSUPPORTED');
+          }
         } else if (!remote?.scoreHistory?.length && (isRecordingScore(payload.score) ? payload.score : null) !== (remote?.score ?? null)) {
           throw new Error('RECORDING_SCORE_UNSUPPORTED');
         }

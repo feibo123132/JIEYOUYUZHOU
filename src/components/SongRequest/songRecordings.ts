@@ -10,6 +10,8 @@ export interface RecordingRating {
   id: string;
   score: number;
   ratedAt?: string;
+  /** 连续重评的起始时间，用于合并其他设备迟到的旧评分。 */
+  firstRatedAt?: string;
 }
 
 export interface SongRecording {
@@ -74,18 +76,47 @@ export const parseRecordingScoreInput = (value: string | number): number | null 
   return isRecordingScore(number) ? number : null;
 };
 
-const orderRecordingRatings = (ratings: RecordingRating[]): RecordingRating[] => (
-  [...new Map(ratings.map(rating => [rating.id, rating])).values()].sort((left, right) =>
-    (left.ratedAt ?? '').localeCompare(right.ratedAt ?? '') || left.id.localeCompare(right.id))
-);
+const RECORDING_RERATE_WINDOW_MS = 60 * 60 * 1000;
+const ratingStart = (rating: RecordingRating) => rating.firstRatedAt ?? rating.ratedAt ?? '';
+const compareRatings = (left: RecordingRating, right: RecordingRating) =>
+  (left.ratedAt ?? '').localeCompare(right.ratedAt ?? '') || left.id.localeCompare(right.id);
+
+const mergeRatingHistory = (ratings: RecordingRating[]): RecordingRating[] => {
+  const byId = new Map<string, RecordingRating>();
+  for (const rating of ratings) {
+    const previous = byId.get(rating.id);
+    byId.set(rating.id, previous && previous.ratedAt === rating.ratedAt && ratingStart(previous) < ratingStart(rating)
+      ? { ...rating, firstRatedAt: previous.firstRatedAt }
+      : rating);
+  }
+  const ordered = [...byId.values()].sort((left, right) =>
+    ratingStart(left).localeCompare(ratingStart(right)) || compareRatings(left, right));
+  const merged: RecordingRating[] = [];
+  for (const rating of ordered) {
+    const previous = merged.at(-1);
+    if (!rating.ratedAt || !previous?.ratedAt
+      || Date.parse(ratingStart(rating)) - Date.parse(previous.ratedAt) > RECORDING_RERATE_WINDOW_MS) {
+      merged.push(rating);
+      continue;
+    }
+    const latest = compareRatings(previous, rating) > 0 ? previous : rating;
+    const firstRatedAt = ratingStart(previous);
+    merged[merged.length - 1] = firstRatedAt === latest.ratedAt ? latest : { ...latest, firstRatedAt };
+  }
+  return merged;
+};
 
 const parseRecordingRatings = (value: unknown): RecordingRating[] => {
   if (!Array.isArray(value)) return [];
-  return orderRecordingRatings(value.flatMap((item: Partial<RecordingRating> | null) => {
+  return mergeRatingHistory(value.flatMap((item: Partial<RecordingRating> | null) => {
     if (!item || typeof item.id !== 'string' || !/^[\w-]{1,80}$/.test(item.id) || !isRecordingScore(item.score)) return [];
     if (item.ratedAt === undefined) return item.id === `legacy-${item.score}` ? [{ id: item.id, score: item.score }] : [];
     if (typeof item.ratedAt !== 'string' || !Number.isFinite(Date.parse(item.ratedAt))) return [];
-    return [{ id: item.id, score: item.score, ratedAt: new Date(item.ratedAt).toISOString() }];
+    const ratedAt = new Date(item.ratedAt).toISOString();
+    const rating: RecordingRating = { id: item.id, score: item.score, ratedAt };
+    const first = typeof item.firstRatedAt === 'string' ? Date.parse(item.firstRatedAt) : NaN;
+    if (Number.isFinite(first) && first < Date.parse(ratedAt)) rating.firstRatedAt = new Date(first).toISOString();
+    return [rating];
   }));
 };
 
@@ -95,7 +126,7 @@ export const getRecordingScoreHistory = ({ score, scoreHistory }: Pick<SongRecor
 };
 
 export const appendRecordingRating = (recording: SongRecording, rating: RecordingRating): SongRecording => {
-  const scoreHistory = orderRecordingRatings([...getRecordingScoreHistory(recording), rating]);
+  const scoreHistory = mergeRatingHistory([...getRecordingScoreHistory(recording), rating]);
   return { ...recording, scoreHistory, score: scoreHistory[scoreHistory.length - 1]?.score };
 };
 
@@ -107,8 +138,21 @@ export const mergeRecordingRatings = (preferred: SongRecording, other: SongRecor
       ratings.push(...getRecordingScoreHistory(recording));
     }
   }
-  const scoreHistory = orderRecordingRatings(ratings);
+  const scoreHistory = mergeRatingHistory(ratings);
   return { ...preferred, scoreHistory, score: scoreHistory[scoreHistory.length - 1]?.score };
+};
+
+export const hasSyncedRecordingRatings = (local: RecordingRating[], remote: RecordingRating[]): boolean => {
+  const remoteById = new Map(remote.map(rating => [rating.id, rating]));
+  return local.every(rating => {
+    const saved = remoteById.get(rating.id);
+    if (saved) {
+      return saved.score === rating.score && saved.ratedAt === rating.ratedAt && ratingStart(saved) <= ratingStart(rating);
+    }
+    // 云端可能已经从另一台设备收到更新的评分，覆盖了这次重评。
+    return rating.ratedAt !== undefined && remote.some(newer =>
+      newer.ratedAt !== undefined && compareRatings(newer, rating) > 0 && ratingStart(newer) <= ratingStart(rating));
+  });
 };
 
 /** 排序并合并重叠的删除段，同时裁到 [start, end] 内。 */

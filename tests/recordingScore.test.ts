@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getMarkerFalsettoScore } from '../src/components/SongRequest/audioMarkers.ts';
 import {
-  appendRecordingRating, collectSegmentScores, collectRecordingScores, getRecordingScoreHistory, isRecordingScore, mergeSongRecordings, parseRecordingScoreInput, parseSongRecordings,
+  appendRecordingRating, collectSegmentScores, collectRecordingScores, getRecordingScoreHistory, hasSyncedRecordingRatings, isRecordingScore, mergeSongRecordings, parseRecordingScoreInput, parseSongRecordings,
   RECORDING_CACHE_LIMIT, trimRecordingCache,
   type SongRecording,
 } from '../src/components/SongRequest/songRecordings.ts';
@@ -116,27 +116,42 @@ test('本机刚评的分不会被云端旧记录盖掉', () => {
   assert.equal(byId.get('b')?.score, 82);
 });
 
-test('重评保留已有分数和同分重评，录音榜只取每段最新分', () => {
+test('一小时内的同分重评保留最新时间，录音榜仍只取每段最新分', () => {
   const before = recording({ score: 97 });
   assert.deepEqual(getRecordingScoreHistory(before), [{ id: 'legacy-97', score: 97 }]);
   const first = { id: 'rating-one', score: 87, ratedAt: '2026-11-24T10:00:00.000Z' };
   const second = { id: 'rating-two', score: 87, ratedAt: '2026-11-24T10:05:00.000Z' };
   const rated = appendRecordingRating(appendRecordingRating(before, first), second);
-  assert.deepEqual(rated.scoreHistory, [{ id: 'legacy-97', score: 97 }, first, second]);
+  const history = [{ id: 'legacy-97', score: 97 }, { ...second, firstRatedAt: first.ratedAt }];
+  assert.deepEqual(rated.scoreHistory, history);
   assert.equal(rated.score, 87);
   assert.equal(collectRecordingScores([rated, recording({ id: 'rec-2', score: 90 })]).get('song-1')?.score, 90);
-  assert.deepEqual(parseSongRecordings([{ ...rated, score: 97 }])[0].scoreHistory, rated.scoreHistory);
+  assert.deepEqual(parseSongRecordings([{ ...rated, score: 97, scoreHistory: [...history.slice(0, 1), first, second] }])[0].scoreHistory, history);
   assert.equal(parseSongRecordings([{ ...rated, score: 97 }])[0].score, 87);
 });
 
-test('设备合并保留两边的评分，同一个事件重试只计一次', () => {
+test('两台设备一小时内的评分只留最新，已合并的旧评分重试也算同步成功', () => {
   const before = recording({ score: 87 });
   const onPhone = appendRecordingRating(before, { id: 'phone', score: 94, ratedAt: '2026-11-24T11:01:00.000Z' });
   const onPc = appendRecordingRating(before, { id: 'pc', score: 91, ratedAt: '2026-11-24T11:02:00.000Z' });
   const [merged] = mergeSongRecordings([onPhone], [onPc]);
-  assert.deepEqual(merged.scoreHistory?.map(rating => rating.score), [87, 94, 91]);
+  assert.deepEqual(merged.scoreHistory?.map(rating => rating.score), [87, 91]);
   assert.equal(merged.score, 91);
   assert.deepEqual(mergeSongRecordings([merged], [onPc])[0].scoreHistory, merged.scoreHistory);
+  assert.equal(hasSyncedRecordingRatings(onPhone.scoreHistory!, merged.scoreHistory!), true);
+  assert.equal(hasSyncedRecordingRatings(onPc.scoreHistory!, onPhone.scoreHistory!), false);
+  assert.equal(hasSyncedRecordingRatings(merged.scoreHistory!, onPc.scoreHistory!), false);
+});
+
+test('相邻评分最多隔一小时则合并，更早的独立评分保留', () => {
+  const a = { id: 'a', score: 79, ratedAt: '2026-11-24T08:59:59.999Z' };
+  const b = { id: 'b', score: 82, ratedAt: '2026-11-24T10:00:00.000Z' };
+  const c = { id: 'c', score: 87, ratedAt: '2026-11-24T11:00:00.000Z' };
+  const d = { id: 'd', score: 91, ratedAt: '2026-11-24T11:55:00.000Z' };
+  const rated = [a, b, c, d].reduce(appendRecordingRating, recording({}));
+  assert.deepEqual(rated.scoreHistory, [a, { ...d, firstRatedAt: b.ratedAt }]);
+  const stale = recording({ scoreHistory: [b, d], score: d.score });
+  assert.deepEqual(mergeSongRecordings([rated], [stale])[0].scoreHistory, rated.scoreHistory);
 });
 
 test('本机缓存裁剪：未同步的一条都不丢，其余留最新的', () => {

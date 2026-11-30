@@ -2,6 +2,9 @@ import type { Song } from './songCatalog.ts';
 import { ROADSHOW_SESSION_KEY } from './roadshow.ts';
 
 export const SONG_REQUEST_SESSION_EVENT = 'jieyou-song-request-session-change';
+export const SINGING_ADVANTAGES = ['欢快', '感动', '爆款', '爽歌', '音色', '歌词', '舒服', '意外之喜', '妙手回春'] as const;
+const ACCEPTED_SINGING_MOODS = [...SINGING_ADVANTAGES, '快乐', '想哭'] as const;
+type SingingMood = typeof ACCEPTED_SINGING_MOODS[number];
 
 export interface SongRecordSession {
   alias: string;
@@ -26,7 +29,7 @@ export interface PracticeRecord extends SongRecordBase {
   improvements: string;
   needsMorePractice: boolean;
   needsImprovement: boolean;
-  singingMoods?: Array<'快乐' | '感动' | '想哭' | '爽歌' | '舒服' | '欢快' | '音色' | '歌词' | '爆款'>;
+  singingMoods?: SingingMood[];
   /** 合唱指数：70–100 整数，与匹配指数同一套刻度；缺省表示这次没评。 */
   chorusScore?: number;
   /** 狂扫指数：70–100 整数，与匹配指数同一套刻度；缺省表示这次没评。 */
@@ -167,7 +170,9 @@ export const isValidSongRecord = (value: unknown): value is SongRecord => {
       && isMetricScore(record.strumJoy) && isMetricScore(record.strumEar) && isOptionalNote(record.strumOffline)
       && isMetricScore(record.stoolJoy) && isMetricScore(record.stoolEar) && isOptionalNote(record.stoolOffline)
       && (record.chorusStars === undefined || (Number.isInteger(record.chorusStars) && Number(record.chorusStars) >= 0 && Number(record.chorusStars) <= 5))
-      && (record.singingMoods === undefined || (Array.isArray(record.singingMoods) && record.singingMoods.length <= 9 && record.singingMoods.every((mood) => ['快乐', '感动', '想哭', '爽歌', '舒服', '欢快', '音色', '歌词', '爆款'].includes(mood))))
+      && (record.singingMoods === undefined || (Array.isArray(record.singingMoods)
+        && record.singingMoods.length <= ACCEPTED_SINGING_MOODS.length
+        && record.singingMoods.every(mood => ACCEPTED_SINGING_MOODS.includes(mood))))
       // 四大指数全部可留空——只想记一句内心感想的时候，一个指数都不填也算一次练习。
       // 唯一的门槛是这条记录得有内容（任一指数、练习感受/线下反馈或弹唱感想），免得误触存下空壳。
       && ([record.matchScore, record.chorusScore, record.strumScore, record.stoolScore].some(scoreInRange)
@@ -392,21 +397,25 @@ export const rankSongsByPracticeMatch = (songs: Song[], records: SongRecord[]): 
     .map(({ song, score, practiceCount, chorusScore, strumScore, strumBpm, stoolScore }) => ({ song, score, practiceCount, chorusScore, strumScore, strumBpm, stoolScore }));
 };
 
-/**
- * 「只看有录音的歌」用的候选行：只要这首歌有录音就占一行 —— 不管有没有评分。
- * 评过分的沿用榜上的分（照常按分排），没评过分的全记 0，自然沉到榜尾；
- * 同一首歌不会重复出现，没录音的歌也不会有。
- */
-export const rankSongsByRecordings = (
+export const collectPracticeSongIdsByMood = (records: SongRecord[], mood: SingingMood): Set<string> => {
+  const songIds = new Set<string>();
+  for (const record of records) {
+    if (record.kind === 'practice' && record.singingMoods?.includes(mood)) songIds.add(record.songId);
+  }
+  return songIds;
+};
+
+/** 筛选后沿用已有榜单数据，也为符合条件的未评分歌曲补一行。 */
+export const rankPracticeSongsByIds = (
   songs: Song[],
-  recordedSongIds: Set<string>,
+  songIds: ReadonlySet<string>,
   ranking: PracticeRankingSeed[],
   options: { artist?: string | null; practiceCounts?: Map<string, number> } = {},
 ): PracticeRankingSeed[] => {
   const seedBySong = new Map(ranking.map((item) => [item.song.id, item]));
   const artist = options.artist ?? null;
   return songs.flatMap((song) => {
-    if (!recordedSongIds.has(song.id)) return [];
+    if (!songIds.has(song.id)) return [];
     if (artist && song.artist !== artist) return [];
     const seed = seedBySong.get(song.id);
     if (seed) return [seed];
