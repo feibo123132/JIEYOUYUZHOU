@@ -4,11 +4,11 @@ import {
   Undo2, Volume2, X, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import {
-  createSamplePeakReader, formatDuration, formatMarkerTime as markerTimeLabel, getAudioContext, measureSamplePeak, sampleHeadroomDb, type ReadSamplePeak,
+  createSamplePeakReader, encodeAudioClipToWav, formatDuration, formatMarkerTime as markerTimeLabel, measureSamplePeak, sampleHeadroomDb, type ReadSamplePeak,
 } from './audioClipping';
 import {
   adjustGainRange, clampGainDb, dbToGain, DEFAULT_RECORDING_GAIN, MAX_GAIN_DB, MAX_GAIN_RANGES, MIN_GAIN_DB,
-  resolveGainSegments, sameRecordingGain, scheduleAudioGain, type RecordingGain,
+  resolveGainSegments, sameRecordingGain, type RecordingGain,
 } from './audioGain';
 import {
   AUDIO_MARKER_COLORS, audioMarkerColor, audioMarkerEnd, DEFAULT_AUDIO_MARKER_COLOR, getAudioMarkerTopic,
@@ -21,6 +21,8 @@ import {
   keptDuration, normalizeAudioCuts, resolveKeptSegments, type AudioCut,
 } from './songRecordings';
 import { getMatchQuality } from './songRecords';
+import { joinedPosition, playbackDuration, sourcePlaybackPosition } from './recordingPlayback';
+import { claimRecordingMediaSession, clearRecordingMediaSession, setRecordingMediaPlaybackState } from './recordingMediaSession';
 import { RECORDING_BOARD_LABELS, type RecordingBoard } from './songRequest';
 
 export interface AudioTrimPosition {
@@ -389,8 +391,6 @@ const AudioTrimDialog = forwardRef<AudioTrimDialogHandle, AudioTrimDialogProps>(
   const canUndo = history.index > 0;
   const canRedo = history.index < history.entries.length - 1;
   const [mode, setMode] = useState<EditMode>('cut');
-  const overallDbRef = useRef(gain.overallDb);
-  overallDbRef.current = gain.overallDb;
   const [selectionDb, setSelectionDb] = useState(0);
   const [gainError, setGainError] = useState('');
   const [cutDraft, setCutDraft] = useState<CutDraft | null>(() => initialMarker?.end !== undefined
@@ -410,6 +410,7 @@ const AudioTrimDialog = forwardRef<AudioTrimDialogHandle, AudioTrimDialogProps>(
     return { sourceStart: timeline.toSource(left), span };
   });
   const [playing, setPlaying] = useState(false);
+  const [previewError, setPreviewError] = useState('');
   const meterChannels = Math.min(2, buffer.numberOfChannels);
   const [levels, setLevels] = useState(() => emptyLevels(meterChannels));
   // 播放指针：可点击/拖拽/键盘定位，试听从这里开始。
@@ -465,16 +466,17 @@ const AudioTrimDialog = forwardRef<AudioTrimDialogHandle, AudioTrimDialogProps>(
   const overviewGrabOffset = useRef<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
-  const splitterRef = useRef<ChannelSplitterNode | null>(null);
-  const previewGainRef = useRef<{ local: GainNode; overall: GainNode } | null>(null);
+  const previewRef = useRef<{
+    audio: HTMLAudioElement;
+    url: string;
+    buffer: AudioBuffer;
+    parts: AudioCut[];
+    gain: RecordingGain;
+  } | null>(null);
+  const readPreviewPosition = useRef<(() => number) | null>(null);
+  const mediaOwner = useRef({}).current;
   const previewVersionRef = useRef(0);
   const rafRef = useRef<number | null>(null);
-  const playbackRef = useRef<{
-    startedAt: number;
-    total: number;
-    timeline: Array<{ at: number; from: number; duration: number }>;
-  } | null>(null);
   const dragRef = useRef<{
     mode: 'start' | 'end' | 'move' | 'create' | 'playhead';
     originX: number;
@@ -548,22 +550,29 @@ const AudioTrimDialog = forwardRef<AudioTrimDialogHandle, AudioTrimDialogProps>(
     previewVersionRef.current += 1;
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     rafRef.current = null;
-    playbackRef.current = null;
-    for (const source of sourcesRef.current) {
-      try { source.onended = null; source.stop(); } catch { /* 已停止 */ }
-      source.disconnect();
+    if (readPreviewPosition.current) setPlayhead(readPreviewPosition.current());
+    readPreviewPosition.current = null;
+    const audio = previewRef.current?.audio;
+    if (audio) {
+      audio.onplay = null;
+      audio.onpause = null;
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
     }
-    sourcesRef.current = [];
-    splitterRef.current?.disconnect();
-    splitterRef.current = null;
-    previewGainRef.current?.local.disconnect();
-    previewGainRef.current?.overall.disconnect();
-    previewGainRef.current = null;
+    clearRecordingMediaSession(mediaOwner);
     setPlaying(false);
-    // 指针保留在当前位置，方便暂停后继续定位。
-  }, []);
+  }, [mediaOwner]);
 
-  useEffect(() => stopPlayback, [stopPlayback]);
+  useEffect(() => () => {
+    stopPlayback();
+    const preview = previewRef.current;
+    if (!preview) return;
+    preview.audio.removeAttribute('src');
+    preview.audio.load();
+    URL.revokeObjectURL(preview.url);
+    previewRef.current = null;
+  }, [stopPlayback]);
 
   /**
    * 写入一步历史。mutate 拿到当前这版（cuts + gain）返回要改的字段，返回 null 表示「这次没产生实际变化」。
@@ -614,11 +623,6 @@ const AudioTrimDialog = forwardRef<AudioTrimDialogHandle, AudioTrimDialogProps>(
     setBoundaryInput(null);
     setGainError('');
   }, [stopPlayback]);
-
-  useEffect(() => {
-    const overall = previewGainRef.current?.overall;
-    if (overall) overall.gain.setTargetAtTime(dbToGain(gain.overallDb), overall.context.currentTime, 0.01);
-  }, [gain.overallDb]);
 
   const stopCutPan = useCallback(() => {
     if (cutPanRef.current) cancelAnimationFrame(cutPanRef.current.frame);
@@ -939,78 +943,88 @@ const AudioTrimDialog = forwardRef<AudioTrimDialogHandle, AudioTrimDialogProps>(
   const play = async () => {
     stopPlayback();
     const previewVersion = previewVersionRef.current;
-    const allParts = resolveKeptSegments(start, end, cuts);
-    // 从播放指针开始：若指针落在删除段内，自动从下一个保留段接着播。
-    const origin = clamp(playhead, start, end);
-    const parts = allParts
-      .filter((part) => part.end > origin + 0.005)
-      .map((part) => ({ start: Math.max(part.start, origin), end: part.end }));
-    if (!parts.length) {
+    const parts = retainedSegments;
+    const position = joinedPosition(parts, playhead);
+    if (position >= playbackDuration(parts) - 0.005) {
       setPlayhead(start);
       return;
     }
-    onPlay();
-    const context = getAudioContext();
-    await context.resume();
-    if (previewVersion !== previewVersionRef.current) return;
-    const local = context.createGain();
-    const overall = context.createGain();
-    overall.gain.value = dbToGain(overallDbRef.current);
-    local.connect(overall);
-    overall.connect(context.destination);
-    previewGainRef.current = { local, overall };
-    // 在增益之后取样，电平表显示试听实际峰值。
-    const splitter = context.createChannelSplitter(meterChannels);
-    splitterRef.current = splitter;
-    overall.connect(splitter);
-    const meters = Array.from({ length: meterChannels }, (_, channel) => {
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 4096;
-      splitter.connect(analyser, channel);
-      return { analyser, samples: new Float32Array(analyser.fftSize) };
-    });
-    // 分段精确调度：删除段被直接跳过，段与段之间无缝衔接。
-    const startedAt = context.currentTime + 0.03;
-    scheduleAudioGain(local.gain, parts, { overallDb: 0, ranges: gain.ranges }, startedAt);
-    let cursor = startedAt;
-    const timeline: Array<{ at: number; from: number; duration: number }> = [];
-    for (const part of parts) {
-      const partDuration = part.end - part.start;
-      const source = context.createBufferSource();
-      source.buffer = buffer;
-      source.connect(local);
-      source.start(cursor, part.start, partDuration);
-      sourcesRef.current.push(source);
-      timeline.push({ at: cursor, from: part.start, duration: partDuration });
-      cursor += partDuration;
-    }
-    playbackRef.current = { startedAt, total: cursor - startedAt, timeline };
-    setLevels(emptyLevels(meterChannels));
-    setPlaying(true);
-    const tick = () => {
-      const playback = playbackRef.current;
-      if (!playback) return;
-      const elapsed = context.currentTime - playback.startedAt;
-      if (elapsed < 0) {
-        rafRef.current = requestAnimationFrame(tick);
-        return;
-      }
-      const readings = meters.map(({ analyser, samples }) => {
-        analyser.getFloatTimeDomainData(samples);
-        let peak = 0;
-        for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
-        return 20 * Math.log10(peak);
-      });
-      setLevels(previous => readings.map((db, channel) => ({ db, peak: Math.max(previous[channel].peak, db) })));
-      if (elapsed >= playback.total) { stopPlayback(); return; }
-      let current = playback.timeline[0];
-      for (const item of playback.timeline) {
-        if (elapsed >= item.at - playback.startedAt) current = item;
-      }
-      setPlayhead(current.from + Math.min(current.duration, elapsed - (current.at - playback.startedAt)));
-      rafRef.current = requestAnimationFrame(tick);
+    setPreviewError('');
+    const failPreview = () => {
+      if (previewVersion !== previewVersionRef.current) return;
+      stopPlayback();
+      setPreviewError('试听播放失败，请重试。');
     };
-    rafRef.current = requestAnimationFrame(tick);
+
+    try {
+      // 预先拼好剪辑并应用增益，后台播放不需要页面追帧或跳过删段。
+      let preview = previewRef.current;
+      if (!preview || preview.buffer !== buffer || preview.parts !== parts || preview.gain !== gain) {
+        const audio = preview?.audio ?? new Audio();
+        const url = URL.createObjectURL(encodeAudioClipToWav(buffer, parts, gain));
+        audio.setAttribute('playsinline', 'true');
+        audio.src = url;
+        if (preview) URL.revokeObjectURL(preview.url);
+        preview = { audio, url, buffer, parts, gain };
+        previewRef.current = preview;
+      }
+      const { audio } = preview;
+      const channels = Array.from({ length: meterChannels }, (_, channel) => buffer.getChannelData(channel));
+      const tick = () => {
+        rafRef.current = null;
+        if (audio.paused || previewVersion !== previewVersionRef.current) return;
+        if (dialogRef.current?.open) {
+          const { time, part } = sourcePlaybackPosition(parts, audio.currentTime);
+          setPlayhead(time);
+          if (part) {
+            const sampleWindow = [{ start: time, end: Math.min(part.end, time + 4096 / buffer.sampleRate) }];
+            const readings = channels.map(samples => 20 * Math.log10(measureSamplePeak((from, to) => {
+              let peak = 0;
+              const lastFrame = Math.min(samples.length, Math.floor(to * buffer.sampleRate));
+              for (let frame = Math.floor(from * buffer.sampleRate); frame < lastFrame; frame += 1) {
+                peak = Math.max(peak, Math.abs(samples[frame]));
+              }
+              return peak;
+            }, sampleWindow, gain)));
+            setLevels(previous => readings.map((db, channel) => ({ db, peak: Math.max(previous[channel].peak, db) })));
+          }
+        }
+        rafRef.current = requestAnimationFrame(tick);
+      };
+      audio.currentTime = position;
+      readPreviewPosition.current = () => sourcePlaybackPosition(parts, audio.currentTime).time;
+      audio.onplay = () => {
+        if (audio.paused) return;
+        setPlaying(true);
+        setRecordingMediaPlaybackState(mediaOwner, true);
+        if (rafRef.current === null) rafRef.current = requestAnimationFrame(tick);
+      };
+      audio.onpause = () => {
+        if (!audio.paused || audio.ended) return;
+        if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+        setPlayhead(sourcePlaybackPosition(parts, audio.currentTime).time);
+        setPlaying(false);
+        setRecordingMediaPlaybackState(mediaOwner, false);
+      };
+      audio.onended = () => {
+        stopPlayback();
+        setPlayhead(parts.at(-1)!.end);
+      };
+      audio.onerror = failPreview;
+      onPlay();
+      setLevels(emptyLevels(meterChannels));
+      setPlaying(true);
+      claimRecordingMediaSession(mediaOwner, { title: recordingTitle, album: 'JIEYOU 录音试听' }, {
+        play: () => { void audio.play().catch(failPreview); },
+        pause: () => audio.pause(),
+        stop: stopPlayback,
+      });
+      // 直接在点击手势中启动媒体元素。
+      await audio.play();
+    } catch {
+      failPreview();
+    }
   };
 
   const movePlayhead = useCallback((delta: number) => {
@@ -2001,8 +2015,9 @@ const AudioTrimDialog = forwardRef<AudioTrimDialogHandle, AudioTrimDialogProps>(
             {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
             {playing ? '停止试听' : '试听（从指针开始）'}
           </button>
-          {(saveError || showSavedTrim || hasUnsavedScore) && (
+          {(previewError || saveError || showSavedTrim || hasUnsavedScore) && (
             <div className="space-y-1 text-xs">
+              {previewError && <p role="alert" className="text-rose-200">{previewError}</p>}
               {saveError && <p role="alert" className="text-rose-200">{saveError}</p>}
               {showSavedTrim && <p role="status" className="text-emerald-300">裁剪已保存到本机</p>}
               {hasUnsavedScore && <p role="status" className="text-amber-200/85">评分待保存，按 Ctrl+S 或点「保存评分」</p>}

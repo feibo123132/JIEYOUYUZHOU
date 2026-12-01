@@ -19,6 +19,7 @@ import type { VocalRecordingSource } from './VocalSeparationDialog';
 import { loadLegacyAudioMarkers } from './audioMarkers';
 import { hasRecordingGain, sameRecordingGain, scheduleAudioGain } from './audioGain';
 import { buildPlaybackPeaks, joinedPosition, playbackDuration, probePlayback, slicePlayback, type RecordingWaveform } from './recordingPlayback';
+import { claimRecordingMediaSession, clearRecordingMediaSession } from './recordingMediaSession';
 
 export interface RecordingTrimTarget {
   recording: SongRecording;
@@ -79,29 +80,6 @@ const readRecordingNote = (alias: string | undefined, recordingId: string) => {
 const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAABErAAABAAgAZGF0YQAAAAA=';
 
 /**
- * 锁屏 / 通知栏的控制条：有 metadata 才有锁屏封面与进度，
- * 否则系统只会把网页当成「静音掉的后台页」，不会当播放器接管。
- */
-const applyMediaSession = (song: Song | null, recording: SongRecording | null, playing: boolean) => {
-  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
-  try {
-    if (!recording || !song) {
-      navigator.mediaSession.metadata = null;
-      navigator.mediaSession.playbackState = 'none';
-      return;
-    }
-    if (typeof MediaMetadata !== 'undefined') {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: recording.title,
-        artist: `${song.title} · ${song.artist}`,
-        album: 'JIEYOU 声音档案',
-      });
-    }
-    navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
-  } catch { /* 老浏览器没有这套 API，忽略即可 */ }
-};
-
-/**
  * 用 <audio> 元数据读时长。比 decodeAudioData 宽容得多，
  * 即使浏览器解不了波形，也能先把文件存下来。
  */
@@ -154,6 +132,7 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
   const playbackPumpRef = useRef<(() => void) | null>(null);
   /** 锁屏 / 线控按钮回调里用的最新播放函数（effect 里只绑一次监听，避免反复解绑）。 */
   const playbackControlsRef = useRef<{ play?: (recording: SongRecording, position: number) => void; stop?: () => void }>({});
+  const mediaOwner = useRef({}).current;
   const urlCacheRef = useRef(new Map<string, string>());
   const recordingsRef = useRef(recordings);
   recordingsRef.current = recordings;
@@ -349,35 +328,26 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
     if (audioRef.current) { audioRef.current.pause(); audioRef.current = null; }
     for (const url of urlCacheRef.current.values()) URL.revokeObjectURL(url);
     urlCacheRef.current.clear();
-    applyMediaSession(null, null, false);
-  }, []);
+    clearRecordingMediaSession(mediaOwner);
+  }, [mediaOwner]);
 
   /**
    * 锁屏 / 通知栏的控制条：有 metadata 才有锁屏封面与进度，
    * 否则系统只会「静音掉这个网页」，不会把它当成正在播放的播放器。
    */
-  const syncMediaSession = (recording: SongRecording | null, playing: boolean) => applyMediaSession(song, recording, playing);
-
-  // 线控 / 锁屏按钮：只绑一次，通过 ref 调最新的播放函数。
-  useEffect(() => {
-    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
-    const mediaSession = navigator.mediaSession;
-    const setHandler = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
-      try { mediaSession.setActionHandler(action, handler); } catch { /* 该设备不支持这个动作 */ }
-    };
-    setHandler('play', () => {
+  const syncMediaSession = (recording: SongRecording) => claimRecordingMediaSession(mediaOwner, {
+    title: recording.title,
+    artist: `${song.title} · ${song.artist}`,
+    album: 'JIEYOU 声音档案',
+  }, {
+    play: () => {
       const head = playhead.current;
-      const item = head ? recordingsRef.current.find((recording) => recording.id === head.id) : undefined;
+      const item = head ? recordingsRef.current.find(recording => recording.id === head.id) : undefined;
       if (item) playbackControlsRef.current.play?.(item, head?.position ?? 0);
-    });
-    setHandler('pause', () => playbackControlsRef.current.stop?.());
-    setHandler('stop', () => playbackControlsRef.current.stop?.());
-    return () => {
-      setHandler('play', null);
-      setHandler('pause', null);
-      setHandler('stop', null);
-    };
-  }, []);
+    },
+    pause: () => playbackControlsRef.current.stop?.(),
+    stop: () => playbackControlsRef.current.stop?.(),
+  });
 
   // 从后台 / 息屏回来：rAF 被系统停了，重新拉起追帧，删除段才会继续被跳过。
   useEffect(() => {
@@ -409,7 +379,7 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
     const audio = audioRef.current;
     if (audio) { audio.pause(); try { audio.currentTime = 0; } catch { /* ignore */ } }
     setPlayingId(null);
-    applyMediaSession(null, null, false);
+    clearRecordingMediaSession(mediaOwner);
   };
 
   /**
@@ -483,7 +453,7 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
     playbackPumpRef.current = pump;
     segmentRafRef.current = requestAnimationFrame(pump);
     setPlayingId(recording.id);
-    syncMediaSession(recording, true);
+    syncMediaSession(recording);
     return true;
   };
 
@@ -494,7 +464,7 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
     cancelAnimationFrame(segmentRafRef.current);
     playbackPumpRef.current = null;
     setPlayingId(null);
-    applyMediaSession(null, null, false);
+    clearRecordingMediaSession(mediaOwner);
   };
 
   /**
@@ -583,7 +553,7 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
         read: () => position + Math.max(0, Math.min(cursor - startedAt, context.currentTime - startedAt)),
       };
       setPlayingId(recording.id);
-      syncMediaSession(recording, true);
+      syncMediaSession(recording);
     } catch {
       if (version !== playbackVersionRef.current) return;
       stopPlayback();

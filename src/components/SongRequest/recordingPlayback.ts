@@ -26,6 +26,18 @@ export const joinedPosition = (parts: AudioCut[], sourceTime: number): number =>
   parts.reduce((position, part) => position + Math.max(0, Math.min(sourceTime, part.end) - part.start), 0)
 );
 
+/** Map a time in a rendered clip back to the source coordinates used by the editor. */
+export const sourcePlaybackPosition = (parts: AudioCut[], position: number): { time: number; part?: AudioCut } => {
+  let remaining = Math.max(0, position);
+  for (const part of parts) {
+    const length = part.end - part.start;
+    if (remaining < length) return { time: part.start + remaining, part };
+    remaining -= length;
+  }
+  const part = parts.at(-1);
+  return { time: part?.end ?? 0, part };
+};
+
 /**
  * 媒体元素播放时校正播放头：落在保留段内就继续放，
  * 落在被删掉的段落里就跳到下一段，越过最后一段就算播完。
