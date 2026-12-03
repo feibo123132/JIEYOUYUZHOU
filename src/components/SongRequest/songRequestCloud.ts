@@ -2,7 +2,8 @@ import { ensureSignIn, tcbApp } from '../../services/tcb';
 import type { VoteCounts, VoteRequesters } from './songRequest';
 import type { FeelingsNotebook, NotebookPage } from './feelingsNotebook';
 import type { PublicQuizParticipantRankingItem, PublicQuizRankingItem, RoadshowLocation, RoadshowRecord } from './roadshow';
-import type { PublicPracticeRankingItem, SongRecord } from './songRecords';
+import type { PracticeCalendarSource, PracticeRecord, PublicPracticeRankingItem, SongRecord } from './songRecords';
+import type { Song } from './songCatalog';
 import {
   isCloudScorePage,
   parseSongScores,
@@ -283,6 +284,14 @@ export const pullPublicPracticeRanking = async (): Promise<PublicPracticeRanking
 export const saveSongRecord = async (credentials: Credentials, record: SongRecord): Promise<SongRecord> => (
   await callSync<{ record: SongRecord }>({ action: 'songRecords:save', ...credentials, record })
 ).record;
+
+export const addPracticeCalendarDay = (credentials: Credentials, song: Song, occurredAt: Date, calendarSource: PracticeCalendarSource) => (
+  callSync<{ added: boolean; record: PracticeRecord }>({
+    action: 'songRecords:addPracticeDay', ...credentials,
+    songId: song.id, songTitle: song.title, songArtist: song.artist,
+    occurredAt: occurredAt.toISOString(), calendarSource, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  })
+);
 
 export const saveSongRecords = async (credentials: Credentials, records: SongRecord[]): Promise<SongRecord[]> => (
   await callSync<{ records: SongRecord[] }>({ action: 'songRecords:saveBatch', ...credentials, records })

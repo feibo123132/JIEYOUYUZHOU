@@ -5,6 +5,7 @@ export const SONG_REQUEST_SESSION_EVENT = 'jieyou-song-request-session-change';
 export const SINGING_ADVANTAGES = ['欢快', '感动', '爆款', '爽歌', '音色', '歌词', '舒服', '意外之喜', '妙手回春'] as const;
 const ACCEPTED_SINGING_MOODS = [...SINGING_ADVANTAGES, '快乐', '想哭'] as const;
 type SingingMood = typeof ACCEPTED_SINGING_MOODS[number];
+export type PracticeCalendarSource = 'automatic' | 'manual';
 
 export interface SongRecordSession {
   alias: string;
@@ -22,7 +23,8 @@ interface SongRecordBase {
 
 export interface PracticeRecord extends SongRecordBase {
   kind: 'practice';
-  /** 匹配指数：70–100 整数。四大指数都不必填，但至少要有其中一个。 */
+  calendarSource?: PracticeCalendarSource;
+  /** 匹配指数：70–100 整数，未评分时留空。 */
   matchScore?: number;
   feelings: string;
   problems: string;
@@ -67,6 +69,7 @@ export interface SongRoadshowRecord extends SongRecordBase {
 }
 
 export type SongRecord = PracticeRecord | SongRoadshowRecord;
+export type UpdateSongRecords = (update: (records: SongRecord[]) => SongRecord[]) => void;
 
 export interface PublicPracticeRankingItem {
   songId: string;
@@ -109,6 +112,13 @@ const isOptionalNote = (value: unknown) => value === undefined || isText(value, 
 /** 四大指数共用 70–100 整数刻度，且都可以留空。 */
 const scoreInRange = (value: unknown): value is number => (
   Number.isInteger(value) && Number(value) >= 70 && Number(value) <= 100
+);
+
+export const hasPracticeDetails = (record: Partial<PracticeRecord>) => (
+  [record.matchScore, record.chorusScore, record.strumScore, record.stoolScore].some(scoreInRange)
+  || (typeof record.feelings === 'string' && record.feelings.trim() !== '')
+  || (typeof record.problems === 'string' && record.problems.trim() !== '')
+  || (Array.isArray(record.singingMoods) && record.singingMoods.length > 0)
 );
 
 /** 一条练习记录里「主指数」的顺序：匹配指数优先，没评就由合唱 / 狂扫 / 板凳顺位顶上。 */
@@ -173,12 +183,8 @@ export const isValidSongRecord = (value: unknown): value is SongRecord => {
       && (record.singingMoods === undefined || (Array.isArray(record.singingMoods)
         && record.singingMoods.length <= ACCEPTED_SINGING_MOODS.length
         && record.singingMoods.every(mood => ACCEPTED_SINGING_MOODS.includes(mood))))
-      // 四大指数全部可留空——只想记一句内心感想的时候，一个指数都不填也算一次练习。
-      // 唯一的门槛是这条记录得有内容（任一指数、练习感受/线下反馈或弹唱感想），免得误触存下空壳。
-      && ([record.matchScore, record.chorusScore, record.strumScore, record.stoolScore].some(scoreInRange)
-        || (typeof record.feelings === 'string' && record.feelings.trim() !== '')
-        || (typeof record.problems === 'string' && record.problems.trim() !== '')
-        || (Array.isArray(record.singingMoods) && record.singingMoods.length > 0));
+      && (record.calendarSource === undefined || record.calendarSource === 'automatic' || record.calendarSource === 'manual')
+      && (Boolean(record.calendarSource) || hasPracticeDetails(record));
   }
   return record.kind === 'roadshow'
     && isText(record.audienceName, 100, false)
@@ -323,6 +329,13 @@ export const localDateKey = (value: string | Date): string => {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 };
 
+export const findPracticeOnDay = (records: SongRecord[], songId: string, occurredAt: string | Date) => {
+  const day = localDateKey(occurredAt);
+  return records.find((record): record is PracticeRecord =>
+    record.kind === 'practice' && record.songId === songId && localDateKey(record.occurredAt) === day,
+  );
+};
+
 const weekStartKey = (dateKey: string): string => {
   const [year, month, day] = dateKey.split('-').map(Number);
   const date = new Date(year, month - 1, day);
@@ -349,7 +362,14 @@ export const groupPracticeRecordsByCalendar = (records: SongRecord[]): PracticeM
     weeks: [...weeks.entries()].sort(([left], [right]) => right.localeCompare(left)).map(([weekKey, days]) => ({
       key: weekKey,
       days: [...days.entries()].sort(([left], [right]) => right.localeCompare(left)).map(([dayKey, dayRecords]) => {
-        const sorted = sortSongRecords(dayRecords) as PracticeRecord[];
+        const hasDetails = (record: PracticeRecord) => !record.calendarSource || hasPracticeDetails(record);
+        const listedSongs = new Set(dayRecords.filter(hasDetails).map(record => record.songId));
+        const sorted = (sortSongRecords(dayRecords) as PracticeRecord[]).filter(record => {
+          if (hasDetails(record)) return true;
+          if (listedSongs.has(record.songId)) return false;
+          listedSongs.add(record.songId);
+          return true;
+        });
         return { key: dayKey, count: sorted.length, averageScore: bestMatchScore(sorted), records: sorted };
       }),
     })),
@@ -488,6 +508,7 @@ const cleanSongRecord = (record: SongRecord): SongRecord => {
   return {
     ...base,
     kind: 'practice',
+    ...(record.calendarSource ? { calendarSource: record.calendarSource } : {}),
     ...(scoreInRange(record.matchScore) ? { matchScore: Number(record.matchScore) } : {}),
     feelings: record.feelings,
     problems: record.problems,

@@ -21,7 +21,7 @@ import {
   keptDuration, normalizeAudioCuts, resolveKeptSegments, type AudioCut,
 } from './songRecordings';
 import { getMatchQuality } from './songRecords';
-import { joinedPosition, playbackDuration, sourcePlaybackPosition } from './recordingPlayback';
+import { createRecordingAudio, joinedPosition, playbackDuration, releaseRecordingAudio, sourcePlaybackPosition } from './recordingPlayback';
 import { claimRecordingMediaSession, clearRecordingMediaSession, setRecordingMediaPlaybackState } from './recordingMediaSession';
 import { RECORDING_BOARD_LABELS, type RecordingBoard } from './songRequest';
 
@@ -568,8 +568,7 @@ const AudioTrimDialog = forwardRef<AudioTrimDialogHandle, AudioTrimDialogProps>(
     stopPlayback();
     const preview = previewRef.current;
     if (!preview) return;
-    preview.audio.removeAttribute('src');
-    preview.audio.load();
+    releaseRecordingAudio(preview.audio);
     URL.revokeObjectURL(preview.url);
     previewRef.current = null;
   }, [stopPlayback]);
@@ -960,9 +959,8 @@ const AudioTrimDialog = forwardRef<AudioTrimDialogHandle, AudioTrimDialogProps>(
       // 预先拼好剪辑并应用增益，后台播放不需要页面追帧或跳过删段。
       let preview = previewRef.current;
       if (!preview || preview.buffer !== buffer || preview.parts !== parts || preview.gain !== gain) {
-        const audio = preview?.audio ?? new Audio();
         const url = URL.createObjectURL(encodeAudioClipToWav(buffer, parts, gain));
-        audio.setAttribute('playsinline', 'true');
+        const audio = preview?.audio ?? createRecordingAudio();
         audio.src = url;
         if (preview) URL.revokeObjectURL(preview.url);
         preview = { audio, url, buffer, parts, gain };

@@ -34,6 +34,7 @@ const ACTIONS = new Set([
   'songRecords:pull',
   'songRecords:publicRanking',
   'songRecords:save',
+  'songRecords:addPracticeDay',
   'songRecords:saveBatch',
   'songRecords:delete',
   'songScores:publicPull',
@@ -216,6 +217,7 @@ const validateSongRecord = (value) => {
     updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : '',
   };
   if (value.kind === 'practice') {
+    if (value.calendarSource !== undefined && !['automatic', 'manual'].includes(value.calendarSource)) throw new Error('INVALID_SONG_RECORD');
     // 四大指数都不必填，只想记一句感想也可以；分数一旦填了就必须落在 70–100。
     if (value.matchScore !== undefined && (!Number.isInteger(value.matchScore) || value.matchScore < 70 || value.matchScore > 100)) throw new Error('INVALID_SONG_RECORD');
     const feelings = cleanOptionalText(value.feelings, 2000, 'INVALID_SONG_RECORD');
@@ -231,7 +233,7 @@ const validateSongRecord = (value) => {
     const hasIndexScore = [value.matchScore, value.chorusScore, value.strumScore, value.stoolScore]
       .some((score) => Number.isInteger(score) && score >= 70 && score <= 100);
     if (!hasIndexScore && !feelings && !problems
-      && !(Array.isArray(value.singingMoods) && value.singingMoods.length > 0)) throw new Error('INVALID_SONG_RECORD');
+      && !(Array.isArray(value.singingMoods) && value.singingMoods.length > 0) && !value.calendarSource) throw new Error('INVALID_SONG_RECORD');
     // 附属指标：快乐指数 / 过耳 80–100（70–79 算不上快乐或好听），线下反馈只做记录。
     for (const key of ['matchJoy', 'matchEar', 'chorusJoy', 'chorusEar', 'strumJoy', 'strumEar', 'stoolJoy', 'stoolEar']) {
       if (value[key] !== undefined && (!Number.isInteger(value[key]) || value[key] < INDEX_METRIC_MIN || value[key] > INDEX_METRIC_MAX)) throw new Error('INVALID_SONG_RECORD');
@@ -248,6 +250,7 @@ const validateSongRecord = (value) => {
     return {
       ...base,
       kind: 'practice',
+      ...(value.calendarSource ? { calendarSource: value.calendarSource } : {}),
       ...(Number.isInteger(value.matchScore) ? { matchScore: value.matchScore } : {}),
       feelings,
       problems,
@@ -662,6 +665,19 @@ function validateRequest(event) {
   if (event.action === 'roadshows:clearQuizRanking') return { ...base, ...optionalRankingLocation(event.location) };
   if (event.action === 'roadshows:delete') return { ...base, id: cleanText(event.id, 80, 'INVALID_RECORD') };
   if (event.action === 'songRecords:save') return { ...base, record: validateSongRecord(event.record) };
+  if (event.action === 'songRecords:addPracticeDay') {
+    const error = 'INVALID_SONG_RECORD';
+    if (!['automatic', 'manual'].includes(event.calendarSource)) throw new Error(error);
+    const timeZone = cleanText(event.timeZone, 64, error);
+    try { new Intl.DateTimeFormat('sv-SE', { timeZone }); } catch { throw new Error(error); }
+    return {
+      ...base, timeZone, calendarSource: event.calendarSource,
+      songId: cleanText(event.songId, 100, error),
+      songTitle: cleanText(event.songTitle, 100, error),
+      songArtist: cleanOptionalText(event.songArtist, 100, error),
+      occurredAt: new Date(cleanIsoTime(event.occurredAt, error)).toISOString(),
+    };
+  }
   if (event.action === 'songRecords:saveBatch') {
     if (!Array.isArray(event.records) || event.records.length < 1 || event.records.length > 50) throw new Error('INVALID_SONG_RECORD');
     const records = event.records.map(validateSongRecord);

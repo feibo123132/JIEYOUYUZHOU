@@ -891,6 +891,30 @@ function createHandler(store) {
         return { ok: true, record: publicSongRecord(saved) };
       }
 
+      if (request.action === 'songRecords:addPracticeDay') {
+        const { occurredAt, timeZone, songId, songTitle, songArtist, calendarSource } = request;
+        const formatter = new Intl.DateTimeFormat('sv-SE', { timeZone });
+        const day = formatter.format(new Date(occurredAt));
+        const isSameDay = record =>
+          !record.deletedAt && record.kind === 'practice' && record.songId === songId
+          && Number.isFinite(Date.parse(record.occurredAt)) && formatter.format(new Date(record.occurredAt)) === day;
+        const existing = (await store.getSongRecords(id)).find(isSameDay);
+        if (existing) return { ok: true, added: false, record: publicSongRecord(existing) };
+        for (let slot = 0; ; slot += 1) {
+          const recordId = 'practice-day-' + crypto.createHash('sha256').update(JSON.stringify([day, songId, slot])).digest('hex');
+          const record = {
+            id: recordId, workspaceId: id, kind: 'practice', songId, songTitle, songArtist,
+            occurredAt, updatedAt: store.now(), calendarSource,
+            feelings: '', problems: '', improvements: '', needsMorePractice: false, needsImprovement: false,
+          };
+          const result = await store.saveSongRecordAtomically(songRecordDocumentId(id, recordId), record, true);
+          // 保留已移到另一天的记录和删除标记，给原日期使用下一个固定 ID。
+          if (result.added || isSameDay(result.record)) {
+            return { ok: true, added: result.added, record: publicSongRecord(result.record) };
+          }
+        }
+      }
+
       if (request.action === 'songRecords:saveBatch') {
         const updatedAt = store.now();
         const saved = request.records.map((record) => ({ ...record, workspaceId: id, updatedAt }));
@@ -1412,7 +1436,7 @@ exports.main = async (event) => {
         await ref.set(saved);
         return saved;
       }),
-      saveSongRecordAtomically: (documentId, value) => db.runTransaction(async (transaction) => {
+      saveSongRecordAtomically: (documentId, value, onlyIfMissing = false) => db.runTransaction(async (transaction) => {
         const ref = transaction.collection('song_request_song_records').doc(documentId);
         let current = null;
         try {
@@ -1421,8 +1445,10 @@ exports.main = async (event) => {
         } catch (error) {
           if (!/not found|does not exist/i.test(String(error?.message))) throw error;
         }
+        if (onlyIfMissing && current) return { record: current, added: false };
         if (current?.deletedAt) throw new Error('NOT_FOUND');
         await ref.set(value);
+        return { record: value, added: true };
       }),
       saveSongRecordsAtomically: (items) => db.runTransaction(async (transaction) => {
         const writable = [];

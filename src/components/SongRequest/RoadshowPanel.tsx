@@ -53,6 +53,7 @@ import {
   type MatchQuality,
   type PracticeRecord,
   type SongRecord,
+  type UpdateSongRecords,
 } from './songRecords';
 import { QUIZ_LEVELS, type QuizAssignments, type QuizLevel } from './songQuizLibrary';
 import { saveSyncedNickname } from '../Welcome/nicknameSync';
@@ -76,7 +77,7 @@ interface RoadshowPanelProps {
   syncStatus?: string;
   quizAssignments?: QuizAssignments;
   canManageFeaturedSongs?: boolean;
-  onRecordsChange?: (records: SongRecord[]) => void;
+  onRecordsChange?: UpdateSongRecords;
   onOpenSongDetail?: (song: Song) => void;
   onRoadshowsChange?: (records: RoadshowRecord[]) => void;
 }
@@ -390,7 +391,6 @@ const RoadshowPanel = ({
 
       {!isStationOwner || archiveView === 'practice' ? (
         <DailyPracticePanel
-          songs={songs}
           records={songRecords}
           credentials={credentials}
           syncStatus={syncStatus}

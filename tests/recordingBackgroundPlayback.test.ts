@@ -1,56 +1,65 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { joinedPosition, probePlayback, slicePlayback, sourcePlaybackPosition } from '../src/components/SongRequest/recordingPlayback.ts';
+import { createRecordingAudio, joinedPosition, releaseRecordingAudio, sourcePlaybackPosition } from '../src/components/SongRequest/recordingPlayback.ts';
+import { encodeAudioClipToWav } from '../src/components/SongRequest/audioClipping.ts';
+import { resolveKeptSegments } from '../src/components/SongRequest/songRecordings.ts';
 import { claimRecordingMediaSession, clearRecordingMediaSession, setRecordingMediaPlaybackState } from '../src/components/SongRequest/recordingMediaSession.ts';
 
 const parts = [{ start: 5, end: 20 }, { start: 30, end: 45 }];
 
-test('播放头落在保留段内就继续放', () => {
-  assert.deepEqual(probePlayback(parts, 5), { kind: 'ok' });
-  assert.deepEqual(probePlayback(parts, 12.4), { kind: 'ok' });
-  assert.deepEqual(probePlayback(parts, 31), { kind: 'ok' });
+test('播放元素挂在页面上，释放时停止加载并移除', t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const attached = new Set<object>();
+  const audio = {
+    preload: '', src: 'blob:fixture',
+    setAttribute: t.mock.fn(),
+    removeAttribute: t.mock.fn((name: string) => { if (name === 'src') audio.src = ''; }),
+    load: t.mock.fn(() => assert.equal(audio.src, '')),
+    remove: () => attached.delete(audio),
+  };
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    createElement: (tag: string) => { assert.equal(tag, 'audio'); return audio; },
+    body: { append: (element: object) => attached.add(element) },
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'document', previous);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  const player = createRecordingAudio();
+  assert.equal(player, audio);
+  assert.ok(attached.has(player));
+  assert.equal(player.preload, 'auto');
+  releaseRecordingAudio(player);
+  assert.equal(audio.load.mock.callCount(), 1);
+  assert.equal(attached.size, 0);
 });
 
-test('播放头进了被删掉的段落，跳到下一段开头', () => {
-  assert.deepEqual(probePlayback(parts, 20), { kind: 'seek', at: 30 });
-  assert.deepEqual(probePlayback(parts, 26.5), { kind: 'seek', at: 30 });
-  // 开头被裁掉（clipStart > 0）也一样：先跳到第一段的起点。
-  assert.deepEqual(probePlayback(parts, 0), { kind: 'seek', at: 5 });
-});
-
-test('越过最后一段就算播完', () => {
-  assert.deepEqual(probePlayback(parts, 45), { kind: 'end' });
-  assert.deepEqual(probePlayback(parts, 60), { kind: 'end' });
-  assert.deepEqual(probePlayback([], 1), { kind: 'end' });
+test('后台可顺序播放已经应用裁剪和增益的 WAV', async () => {
+  const samples = new Float32Array([
+    ...Array(4).fill(1), ...Array(4).fill(0.125), ...Array(4).fill(1), ...Array(4).fill(0.375), ...Array(4).fill(1),
+  ]);
+  const buffer = { sampleRate: 4, numberOfChannels: 1, length: samples.length, getChannelData: () => samples } as AudioBuffer;
+  const kept = resolveKeptSegments(1, 4, [{ start: 2, end: 3 }]);
+  const doubleVolumeDb = 20 * Math.log10(2);
+  const blob = encodeAudioClipToWav(buffer, kept, { overallDb: doubleVolumeDb, ranges: [{ start: 3, end: 4, db: -doubleVolumeDb }] });
+  assert.equal(blob.type, 'audio/wav');
+  const wav = new DataView(await blob.arrayBuffer());
+  assert.equal(wav.getUint32(40, true), 16);
+  assert.deepEqual(Array.from({ length: 8 }, (_, index) => wav.getInt16(44 + index * 2, true)),
+    [8191, 8191, 8191, 8191, 12287, 12287, 12287, 12287]);
 });
 
 test('两个时间轴能互相换算（元素时间是原文件时间，榜上是拼接后的时间）', () => {
   // 原文件第 10 秒 = 保留段的第 5 秒。
   assert.equal(joinedPosition(parts, 10), 5);
-  // 拼接后的第 20 秒 = 第二段的第 35 秒。
-  assert.deepEqual(slicePlayback(parts, 20), [{ start: 35, end: 45 }]);
+  assert.equal(sourcePlaybackPosition(parts, 20).time, 35);
 });
 
 test('试听媒体时间在删段接缝处跳到下一保留段，结束时定位到末尾', () => {
   assert.deepEqual(sourcePlaybackPosition(parts, 15), { time: 30, part: parts[1] });
   assert.deepEqual(sourcePlaybackPosition(parts, 20), { time: 35, part: parts[1] });
   assert.deepEqual(sourcePlaybackPosition(parts, 31), { time: 45, part: parts[1] });
-});
-
-test('录音播放默认走媒体元素（息屏 / 后台才不会被掐断）', () => {
-  const panel = readFileSync(new URL('../src/components/SongRequest/SongRecordingPanel.tsx', import.meta.url), 'utf8');
-
-  assert.match(panel, /claimRecordingMediaSession\(mediaOwner/);
-  // iOS 只认「手势里 play 过一次」的媒体元素。
-  assert.match(panel, /const SILENT_WAV = 'data:audio\/wav;base64,/);
-  assert.match(panel, /audio\.dataset\.unlocked = '1'/);
-  assert.match(panel, /audio\.setAttribute\('playsinline', 'true'\)/);
-  // 只有存过增益的录音才退回 Web Audio（<audio> 抬不动电平）。
-  assert.match(panel, /if \(!hasRecordingGain\(recording\.gain\)\) \{\s*try \{\s*if \(await playWithMediaElement\(/);
-  // 裁剪段靠 rAF 追帧跳过，后台 rAF 停了还有 timeupdate 兜。
-  assert.match(panel, /segmentRafRef\.current = requestAnimationFrame\(pump\)/);
-  assert.match(panel, /audio\.ontimeupdate = \(\) => \{ settleIntoKeptPart\(\); \}/);
 });
 
 test('只允许当前录音播放器更新锁屏状态，上一播放器卸载也不会清除新会话', t => {

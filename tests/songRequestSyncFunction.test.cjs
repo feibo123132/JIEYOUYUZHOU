@@ -289,10 +289,12 @@ function memoryStore() {
     getAllRoadshows: async () => [...workspaces.values()].flatMap((workspace) => (
       workspace.roadshows || []
     )).filter((record) => !record.deletedAt).map((record) => structuredClone(record)),
-    saveSongRecordAtomically: async (documentId, value) => {
+    saveSongRecordAtomically: async (documentId, value, onlyIfMissing = false) => {
       const current = songRecords.get(documentId);
+      if (onlyIfMissing && current) return { record: structuredClone(current), added: false };
       if (current?.deletedAt) throw new Error('NOT_FOUND');
       songRecords.set(documentId, structuredClone(value));
+      return { record: structuredClone(value), added: true };
     },
     saveSongRecordsAtomically: async (items) => {
       for (const { documentId, value } of items) {
@@ -1357,3 +1359,55 @@ test('recording cap allows 2000 takes and reports a dedicated limit error', asyn
   }), { ok: false, error: 'INVALID_RECORDING' });
 });
 
+
+test('练习日历快速添加保留空白和来源，并按同一首歌的本地日期去重', async () => {
+  const store = memoryStore();
+  const auth = { alias: 'practice-calendar-test', password: 'local-test-password' };
+  await seedExistingAccount(store, auth);
+  const handler = loadFunction().createHandler(store);
+  const add = (occurredAt, calendarSource, songId = 'qing-tian') => handler({
+    action: 'songRecords:addPracticeDay', ...auth, timeZone: 'Asia/Shanghai',
+    songId, songTitle: '晴天', songArtist: '周杰伦', occurredAt, calendarSource,
+  });
+  const [first, other] = await Promise.all([
+    add('2026-12-02T00:30:00+08:00', 'automatic'),
+    add('2026-12-02T00:31:00+08:00', 'manual'),
+  ]);
+  assert.equal(first.ok, true);
+  assert.equal(other.ok, true);
+  assert.equal(Number(first.added) + Number(other.added), 1);
+  assert.equal(first.record.id, other.record.id);
+  assert.equal(other.record.calendarSource, first.record.calendarSource);
+  assert.equal(first.record.matchScore, undefined);
+  assert.equal(first.record.feelings, '');
+  const detailed = await handler({
+    action: 'songRecords:save', ...auth,
+    record: { ...first.record, id: 'existing-detailed', songId: 'other-song', matchScore: 93 },
+  });
+  assert.equal(detailed.ok, true);
+  const existing = await add('2026-12-02T19:00:00+08:00', 'manual', 'other-song');
+  assert.equal(existing.added, false);
+  assert.equal(existing.record.id, 'existing-detailed');
+  assert.equal(existing.record.matchScore, 93);
+  const nextDay = await add('2026-12-03T00:00:00+08:00', 'manual');
+  assert.equal(nextDay.added, true);
+  assert.notEqual(nextDay.record.id, first.record.id);
+  const pulled = await handler({ action: 'songRecords:pull', ...auth });
+  assert.equal(pulled.records.length, 3);
+
+  const moved = await handler({
+    action: 'songRecords:save', ...auth,
+    record: { ...nextDay.record, occurredAt: '2026-12-04T01:00:00.000Z', matchScore: 88 },
+  });
+  assert.equal(moved.ok, true);
+  const originalDay = await add('2026-12-03T09:00:00+08:00', 'manual');
+  assert.equal(originalDay.added, true);
+  assert.notEqual(originalDay.record.id, nextDay.record.id);
+  assert.equal((await add('2026-12-04T09:00:00+08:00', 'manual')).record.matchScore, 88);
+
+  assert.equal((await handler({ action: 'songRecords:delete', ...auth, id: originalDay.record.id })).ok, true);
+  const replacement = await add('2026-12-03T10:00:00+08:00', 'manual');
+  assert.equal(replacement.added, true);
+  assert.notEqual(replacement.record.id, originalDay.record.id);
+  assert.equal((await handler({ action: 'songRecords:save', ...auth, record: originalDay.record })).error, 'NOT_FOUND');
+});

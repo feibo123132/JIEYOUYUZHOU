@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { CalendarDays, ChevronDown, ChevronUp, Cloud, Disc3, FileText, Guitar, Headphones, MessageCircle, Mic, Music4, Save, Target, Trash2, Upload, Waves } from 'lucide-react';
+import { CalendarDays, ChevronDown, ChevronUp, Cloud, Disc3, FileText, Guitar, Headphones, MessageCircle, Mic, Music4, Plus, Save, Target, Trash2, Upload, Waves } from 'lucide-react';
 import SongRecordings, { type DecodedRecordingTrimTarget, type RecordingTrimTarget, type SongRecordingsHandle } from './SongRecordingPanel';
 import VocalSeparationDialog, { type VocalRecordingSource } from './VocalSeparationDialog';
 import { isFeaturedSongManager } from './songRequest';
@@ -23,6 +23,8 @@ import {
   normalizeSingingMoods,
   getMatchQuality,
   getPracticeReflection,
+  findPracticeOnDay,
+  hasPracticeDetails,
   indexScoreFromMetrics,
   INDEX_METRIC_MAX,
   INDEX_METRIC_MIN,
@@ -38,6 +40,7 @@ import {
   type SongRecord,
   type SongRecordSession,
   type SongRoadshowRecord,
+  type UpdateSongRecords,
 } from './songRecords';
 import { deleteSongRecord, mapSongRecordSyncError, readScorePageViaProxy, saveSongRecord } from './songRequestCloud';
 
@@ -55,7 +58,8 @@ interface SongDetailPanelProps {
   scoreBusy?: boolean;
   scoreSyncStatus?: string;
   onQuizLevelChange: (level: QuizLevel) => void;
-  onRecordsChange: (records: SongRecord[]) => void;
+  onRecordsChange: UpdateSongRecords;
+  onAddPracticeDay: () => void;
   onScoreChange: (songId: string, score: SongScore | null, alreadySynced?: boolean) => void;
   onOpenPrivateSpace: () => void;
   onOpenPracticeRanking: () => void;
@@ -116,7 +120,7 @@ const displayRoadshowDate = (value: string) => value.replace(/-/g, '/');
 const SongDetailPanel = ({
   song, records, roadshows = [], session, syncStatus = '', quizLevel, quizCounts,
   canManageQuiz, quizBusy = false, score = null, scoreBusy = false, scoreSyncStatus = '', onQuizLevelChange, onRecordsChange,
-  onScoreChange, onOpenPrivateSpace, onOpenPracticeRanking, recordingsRef, onOpenTrim, onResumeTrim, onStartRecordingPlayback,
+  onScoreChange, onAddPracticeDay, onOpenPrivateSpace, onOpenPracticeRanking, recordingsRef, onOpenTrim, onResumeTrim, onStartRecordingPlayback,
   showScoreInitially, initialRecordingTarget, roadshowSingState,
   roadshowSingCountsReady, onRoadshowRecorded,
 }: SongDetailPanelProps) => {
@@ -201,8 +205,7 @@ const SongDetailPanel = ({
   }, [score?.scoreNote, scoreNoteDirty]);
 
   const commitSaved = (saved: SongRecord) => {
-    const next = sortSongRecords([...records.filter((record) => record.id !== saved.id), saved]);
-    onRecordsChange(next);
+    onRecordsChange(current => sortSongRecords([...current.filter((record) => record.id !== saved.id), saved]));
   };
 
   const setScoreOfActive = (value: number | '') => {
@@ -295,9 +298,14 @@ const SongDetailPanel = ({
         return;
       }
     }
+    const occurredAt = new Date(practiceAt).toISOString();
+    const todayEntry = findPracticeOnDay(records, song.id, occurredAt);
+    const previous = editingRecord?.kind === 'practice' ? editingRecord
+      : todayEntry?.calendarSource && !hasPracticeDetails(todayEntry) ? todayEntry : undefined;
     const record: PracticeRecord = {
-      id: editingRecord?.kind === 'practice' ? editingRecord.id : recordId('practice'), kind: 'practice', songId: song.id, songTitle: song.title, songArtist: song.artist,
-      occurredAt: new Date(practiceAt).toISOString(),
+      id: previous?.id ?? recordId('practice'), kind: 'practice', songId: song.id, songTitle: song.title, songArtist: song.artist,
+      occurredAt,
+      ...(previous?.calendarSource ? { calendarSource: previous.calendarSource } : {}),
       ...(matchScore === '' ? {} : { matchScore: Number(matchScore) }),
       feelings: feelings.trim(), problems: singingReflection.trim(), improvements: '',
       needsMorePractice: editingRecord?.kind === 'practice' ? editingRecord.needsMorePractice : false,
@@ -318,7 +326,7 @@ const SongDetailPanel = ({
       ...(metrics.stool.ear !== '' ? { stoolEar: Number(metrics.stool.ear) } : {}),
       ...(metrics.stool.offline.trim() ? { stoolOffline: metrics.stool.offline.trim() } : {}),
     };
-    if (!isValidSongRecord(record)) {
+    if (!isValidSongRecord(record) || (!editingRecord && !hasPracticeDetails(record))) {
       setMessage('请选择有效的练习时间。四大指数都可以不填，但至少写一句练习感受/线下反馈再保存。');
       return;
     }
@@ -391,7 +399,7 @@ const SongDetailPanel = ({
     setBusy(record.id); setMessage('');
     try {
       await deleteSongRecord(session, record.id);
-      onRecordsChange(records.filter((item) => item.id !== record.id));
+      onRecordsChange(current => current.filter((item) => item.id !== record.id));
       setMessage('记录已从云端删除');
     } catch (error) { setMessage(mapSongRecordSyncError(error)); }
     finally { setBusy(''); }
@@ -647,6 +655,11 @@ const SongDetailPanel = ({
                 className={`inline-flex h-11 items-center gap-2 rounded-full border px-5 text-sm font-black transition ${lyricsEditorOpen ? 'border-orange-300/45 bg-orange-300 text-black' : 'border-white/10 bg-black/25 text-white/70 hover:border-orange-200/30 hover:text-white'}`}
               >
                 <FileText className="h-4 w-4" />歌词
+              </button>
+            )}
+            {session && (
+              <button type="button" onClick={onAddPracticeDay} className="inline-flex h-11 items-center gap-1.5 rounded-full border border-orange-200/25 bg-orange-300/10 px-5 text-sm font-black text-orange-100 transition hover:bg-orange-300/20">
+                <Plus className="h-4 w-4" aria-hidden="true" />练习日历
               </button>
             )}
           </div>

@@ -13,13 +13,13 @@ import {
   deleteCloudSongRecording, deleteSongRecordingFile, mapSongRecordingError, pullCloudSongRecordings,
   readSongRecordingBlob, resolveSongRecordingUrl, saveCloudSongRecording, uploadSongRecordingFile,
 } from './songRequestCloud';
-import { decodeAudioBlob, downloadBlob, encodeAudioClipToWav, formatDuration, formatFileSize as formatRecordingSize, getAudioContext } from './audioClipping';
+import { decodeAudioBlob, downloadBlob, encodeAudioClipToWav, formatDuration, formatFileSize as formatRecordingSize } from './audioClipping';
 import type { AudioTrimChanges, AudioTrimPosition } from './AudioTrimDialog';
 import type { VocalRecordingSource } from './VocalSeparationDialog';
 import { loadLegacyAudioMarkers } from './audioMarkers';
-import { hasRecordingGain, sameRecordingGain, scheduleAudioGain } from './audioGain';
-import { buildPlaybackPeaks, joinedPosition, playbackDuration, probePlayback, slicePlayback, type RecordingWaveform } from './recordingPlayback';
-import { claimRecordingMediaSession, clearRecordingMediaSession } from './recordingMediaSession';
+import { hasRecordingGain, sameRecordingGain } from './audioGain';
+import { buildPlaybackPeaks, createRecordingAudio, playbackDuration, releaseRecordingAudio, type RecordingWaveform } from './recordingPlayback';
+import { claimRecordingMediaSession, clearRecordingMediaSession, setRecordingMediaPlaybackState } from './recordingMediaSession';
 
 export interface RecordingTrimTarget {
   recording: SongRecording;
@@ -123,15 +123,8 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
   const pendingBuffers = useRef(new Map<string, Promise<AudioBuffer>>());
   const playhead = useRef<{ id: string; position: number; read?: () => number } | null>(null);
   const playbackRequested = useRef(false);
-  const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
-  const playbackGainRef = useRef<GainNode | null>(null);
   const playbackVersionRef = useRef(0);
-  /** 前台追帧的句柄：媒体元素靠它把「删掉的段落」精确跳过（后台自动停，不影响出声）。 */
-  const segmentRafRef = useRef(0);
-  /** 追帧函数本身：从后台切回前台时重新启动它（后台 rAF 会被浏览器停掉）。 */
-  const playbackPumpRef = useRef<(() => void) | null>(null);
-  /** 锁屏 / 线控按钮回调里用的最新播放函数（effect 里只绑一次监听，避免反复解绑）。 */
-  const playbackControlsRef = useRef<{ play?: (recording: SongRecording, position: number) => void; stop?: () => void }>({});
+  const renderedClipRef = useRef<{ recording: SongRecording; url: string } | null>(null);
   const mediaOwner = useRef({}).current;
   const urlCacheRef = useRef(new Map<string, string>());
   const recordingsRef = useRef(recordings);
@@ -321,63 +314,31 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
 
   useEffect(() => () => {
     playbackVersionRef.current += 1;
-    cancelAnimationFrame(segmentRafRef.current);
-    for (const source of sourcesRef.current) { try { source.onended = null; source.stop(); } catch { /* 已停止 */ } }
-    sourcesRef.current = [];
-    playbackGainRef.current?.disconnect();
-    if (audioRef.current) { audioRef.current.pause(); audioRef.current = null; }
+    if (audioRef.current) {
+      releaseRecordingAudio(audioRef.current);
+      audioRef.current = null;
+    }
+    if (renderedClipRef.current) URL.revokeObjectURL(renderedClipRef.current.url);
+    renderedClipRef.current = null;
     for (const url of urlCacheRef.current.values()) URL.revokeObjectURL(url);
     urlCacheRef.current.clear();
     clearRecordingMediaSession(mediaOwner);
   }, [mediaOwner]);
 
-  /**
-   * 锁屏 / 通知栏的控制条：有 metadata 才有锁屏封面与进度，
-   * 否则系统只会「静音掉这个网页」，不会把它当成正在播放的播放器。
-   */
-  const syncMediaSession = (recording: SongRecording) => claimRecordingMediaSession(mediaOwner, {
-    title: recording.title,
-    artist: `${song.title} · ${song.artist}`,
-    album: 'JIEYOU 声音档案',
-  }, {
-    play: () => {
-      const head = playhead.current;
-      const item = head ? recordingsRef.current.find(recording => recording.id === head.id) : undefined;
-      if (item) playbackControlsRef.current.play?.(item, head?.position ?? 0);
-    },
-    pause: () => playbackControlsRef.current.stop?.(),
-    stop: () => playbackControlsRef.current.stop?.(),
-  });
-
-  // 从后台 / 息屏回来：rAF 被系统停了，重新拉起追帧，删除段才会继续被跳过。
-  useEffect(() => {
-    const restart = () => {
-      if (document.visibilityState !== 'visible' || !playbackRequested.current) return;
-      const pump = playbackPumpRef.current;
-      if (!pump) return;
-      cancelAnimationFrame(segmentRafRef.current);
-      segmentRafRef.current = requestAnimationFrame(pump);
-    };
-    document.addEventListener('visibilitychange', restart);
-    return () => document.removeEventListener('visibilitychange', restart);
-  }, []);
-
   const stopPlayback = () => {
     playbackVersionRef.current += 1;
     playbackRequested.current = false;
-    cancelAnimationFrame(segmentRafRef.current);
-    playbackPumpRef.current = null;
     const head = playhead.current;
     if (head?.read) playhead.current = { id: head.id, position: head.read() };
     setBusy(current => current === '正在加载音频…' ? '' : current);
-    for (const source of sourcesRef.current) {
-      try { source.onended = null; source.stop(); } catch { /* 已停止 */ }
-    }
-    sourcesRef.current = [];
-    playbackGainRef.current?.disconnect();
-    playbackGainRef.current = null;
     const audio = audioRef.current;
-    if (audio) { audio.pause(); try { audio.currentTime = 0; } catch { /* ignore */ } }
+    if (audio) {
+      audio.onplay = null;
+      audio.onpause = null;
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
+    }
     setPlayingId(null);
     clearRecordingMediaSession(mediaOwner);
   };
@@ -387,12 +348,13 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
    * 否则 iOS 会把之后的 play() 当成自动播放拦下来。
    */
   const unlockAudioElement = () => {
-    let audio = audioRef.current;
-    if (!audio) { audio = new Audio(); audioRef.current = audio; }
-    if (audio.dataset.unlocked === '1') return;
-    audio.dataset.unlocked = '1';
-    audio.src = SILENT_WAV;
-    void audio.play().catch(() => undefined);
+    const audio = audioRef.current ?? (audioRef.current = createRecordingAudio());
+    if (!audio.dataset.unlocked) {
+      audio.dataset.unlocked = '1';
+      audio.src = SILENT_WAV;
+      void audio.play().catch(() => undefined);
+    }
+    return audio;
   };
 
   const playableUrl = async (recording: SongRecording): Promise<string> => {
@@ -414,157 +376,85 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
     throw new Error('RECORDING_NOT_FOUND');
   };
 
-  /**
-   * 媒体元素播放（默认路径）：只有 <audio> 能被系统当成播放器接管，
-   * 息屏、切到别的 App、锁屏后继续出声靠的都是它（酷狗那种体验）。
-   * 裁剪段靠 rAF 逐帧跳过（前台约 16ms，听不出），后台 rAF 停了就由 timeupdate 兜（约 250ms）。
-   */
-  const playWithMediaElement = async (recording: SongRecording, version: number, parts: AudioCut[], position: number): Promise<boolean> => {
-    const url = await playableUrl(recording);
-    if (version !== playbackVersionRef.current) return false;
-    const audio = audioRef.current ?? new Audio();
-    audioRef.current = audio;
-    audio.setAttribute('playsinline', 'true');
-    audio.preload = 'auto';
-    if (audio.src !== url) audio.src = url;
-    const finish = () => finishPlayback(recording.id, playbackDuration(parts), version);
-    // 把播放头推回保留段内：返回 false 表示已经放到头了。
-    const settleIntoKeptPart = () => {
-      if (version !== playbackVersionRef.current) return false;
-      if (audio.seeking || audio.paused) return true;
-      const probe = probePlayback(parts, audio.currentTime);
-      if (probe.kind === 'ok') return true;
-      if (probe.kind === 'end') { audio.pause(); finish(); return false; }
-      try { audio.currentTime = probe.at; } catch { /* 还没 seekable */ }
-      return true;
-    };
-    const pump = () => {
-      // 暂停 / 播完就停掉追帧，别空转；回到前台时由 visibilitychange 重新拉起。
-      if (audio.paused || !settleIntoKeptPart()) return;
-      if (document.visibilityState === 'visible') segmentRafRef.current = requestAnimationFrame(pump);
-    };
-    audio.onended = () => { if (version === playbackVersionRef.current) finish(); };
-    audio.ontimeupdate = () => { settleIntoKeptPart(); };
-    const first = slicePlayback(parts, position)[0];
-    audio.currentTime = (first ?? parts[0]).start;
-    await audio.play();
-    if (version !== playbackVersionRef.current || !playbackRequested.current) return false;
-    playhead.current = { id: recording.id, position, read: () => joinedPosition(parts, audio.currentTime) };
-    playbackPumpRef.current = pump;
-    segmentRafRef.current = requestAnimationFrame(pump);
-    setPlayingId(recording.id);
-    syncMediaSession(recording);
-    return true;
-  };
-
-  const finishPlayback = (id: string, duration: number, version: number) => {
-    if (version !== playbackVersionRef.current) return;
-    playbackRequested.current = false;
-    playhead.current = { id, position: duration };
-    cancelAnimationFrame(segmentRafRef.current);
-    playbackPumpRef.current = null;
-    setPlayingId(null);
-    clearRecordingMediaSession(mediaOwner);
-  };
-
-  /**
-   * 播放录音。默认交给 <audio>（息屏 / 后台能继续播），
-   * 存过增益的录音才走 Web Audio —— <audio> 的 volume 上限是 1，抬不动电平。
-   */
   const playRecording = async (recording: SongRecording, position = 0) => {
     onStartPlayback();
-    // 必须在 await 之前、在这个点击手势里把媒体元素解一次锁（iOS 的硬要求）。
-    unlockAudioElement();
     stopPlayback();
+    const audio = unlockAudioElement();
     setSelectedRecordingId(recording.id);
     playhead.current = { id: recording.id, position };
     playbackRequested.current = true;
     const version = playbackVersionRef.current;
-    const fail = (reason: string) => {
-      playbackRequested.current = false;
+    const fail = (reason = '这段录音暂时无法播放，请重试。') => {
+      if (version !== playbackVersionRef.current) return;
+      stopPlayback();
       setMessage(reason);
       return reason;
     };
     const kept = resolveKeptSegments(recording.clipStart, recording.clipEnd, recording.cuts);
-    const parts = slicePlayback(kept, position);
-    if (!parts.length) return fail('没有可播放的部分。');
+    const duration = playbackDuration(kept);
+    if (position >= duration - 1e-8) return fail('没有可播放的部分。');
 
-    if (!hasRecordingGain(recording.gain)) {
-      try {
-        if (await playWithMediaElement(recording, version, kept, position)) return;
+    const playMediaUrl = async (url: string) => {
+      if (version !== playbackVersionRef.current) return;
+      if (audio.src !== url) audio.src = url;
+      audio.currentTime = position;
+      await audio.play();
+      if (version !== playbackVersionRef.current) return;
+
+      playhead.current = { id: recording.id, position, read: () => Math.min(duration, audio.currentTime) };
+      const updatePlaying = () => {
+        if (version !== playbackVersionRef.current || audio.ended) return;
+        playbackRequested.current = !audio.paused;
+        setPlayingId(audio.paused ? null : recording.id);
+        setRecordingMediaPlaybackState(mediaOwner, !audio.paused);
+      };
+      audio.onplay = updatePlaying;
+      audio.onpause = updatePlaying;
+      audio.onended = () => {
         if (version !== playbackVersionRef.current) return;
+        stopPlayback();
+        playhead.current = { id: recording.id, position: duration };
+      };
+      audio.onerror = () => { fail(); };
+      claimRecordingMediaSession(mediaOwner, {
+        title: recording.title,
+        artist: `${song.title} · ${song.artist}`,
+        album: 'JIEYOU 声音档案',
+      }, {
+        play: () => { void audio.play().catch(() => { fail(); }); },
+        pause: () => audio.pause(),
+        stop: stopPlayback,
+      });
+      updatePlaying();
+    };
+
+    // 原始录音直接播。裁剪和增益先写进 WAV，后台即使停止执行页面代码也能顺序播完。
+    if (kept.length === 1 && kept[0].start === 0 && kept[0].end === recording.duration && !hasRecordingGain(recording.gain)) {
+      try {
+        await playMediaUrl(await playableUrl(recording));
+        return;
       } catch {
         if (version !== playbackVersionRef.current) return;
-        // 媒体元素也放不了（编码特殊 / 取不到地址），退到解码后的 Web Audio。
+        // 原始编码或云端地址不能直接播放时，尝试解码成 WAV。
       }
-    }
-
-    let buffer = bufferCacheRef.current?.id === recording.id ? bufferCacheRef.current.buffer : null;
-    if (!buffer) {
-      setBusy('正在加载音频…');
-      buffer = await getPlaybackBuffer(recording).catch(() => null);
-      setBusy(current => current === '正在加载音频…' && version === playbackVersionRef.current ? '' : current);
-    }
-    if (version !== playbackVersionRef.current) return;
-    if (!buffer) {
-      if (hasRecordingGain(recording.gain)) {
-        return fail('无法读取音频来应用已保存的增益，请重试。');
-      }
-      try {
-        await playWithMediaElement(recording, version, kept, position);
-      } catch {
-        if (version === playbackVersionRef.current) return fail('这段录音暂时无法播放，请重新上传。');
-      }
-      return;
     }
     try {
-      const context = getAudioContext();
-      await context.resume();
-      if (version !== playbackVersionRef.current) return;
-      const startedAt = context.currentTime + 0.03;
-      const gainNode = recording.gain && hasRecordingGain(recording.gain) ? context.createGain() : null;
-      if (gainNode && recording.gain) {
-        playbackGainRef.current = gainNode;
-        gainNode.connect(context.destination);
-        scheduleAudioGain(gainNode.gain, parts, recording.gain, startedAt);
-      }
-      let cursor = startedAt;
-      const sources: AudioBufferSourceNode[] = [];
-      sourcesRef.current = sources;
-      for (const part of parts) {
-        const duration = part.end - part.start;
-        const source = context.createBufferSource();
-        source.buffer = buffer;
-        source.connect(gainNode ?? context.destination);
-        source.start(cursor, part.start, duration);
-        cursor += duration;
-        sources.push(source);
-      }
-      const last = sources[sources.length - 1];
-      if (last) last.onended = () => {
+      let clip = renderedClipRef.current;
+      if (clip?.recording !== recording) {
+        setBusy('正在加载音频…');
+        const buffer = await getPlaybackBuffer(recording);
         if (version !== playbackVersionRef.current) return;
-        gainNode?.disconnect();
-        playbackGainRef.current = null;
-        sourcesRef.current = [];
-        finishPlayback(recording.id, playbackDuration(kept), version);
-      };
-      playhead.current = {
-        id: recording.id, position,
-        read: () => position + Math.max(0, Math.min(cursor - startedAt, context.currentTime - startedAt)),
-      };
-      setPlayingId(recording.id);
-      syncMediaSession(recording);
+        const url = URL.createObjectURL(encodeAudioClipToWav(buffer, kept, recording.gain));
+        if (clip) URL.revokeObjectURL(clip.url);
+        clip = { recording, url };
+        renderedClipRef.current = clip;
+      }
+      await playMediaUrl(clip.url);
     } catch {
-      if (version !== playbackVersionRef.current) return;
-      stopPlayback();
-      return fail('这段录音暂时无法播放，请重新上传。');
+      return fail();
+    } finally {
+      if (version === playbackVersionRef.current) setBusy(current => current === '正在加载音频…' ? '' : current);
     }
-  };
-
-  // 锁屏按钮用的是这里的最新函数，避免在 effect 里反复解绑监听。
-  playbackControlsRef.current = {
-    play: (recording, position) => { void playRecording(recording, position); },
-    stop: () => stopPlayback(),
   };
 
   const togglePlay = async (recording: SongRecording) => {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { toast } from 'sonner';
 import {
   ArrowLeft, ArrowLeftRight, ArrowUpDown, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Disc3, Eye, Guitar,
   GripVertical, Library, ListMusic, ListOrdered, LogIn, LogOut, Menu, Mic2, PenLine, Play, Plus, RotateCcw, Scissors, Search, SlidersHorizontal, Sparkles, Target, Trash2, Trophy, Upload, UserRound, X,
@@ -21,7 +22,7 @@ import {
   ROADSHOW_LOCATIONS, type PublicQuizParticipantRankingItem, type PublicQuizRankingItem, type RoadshowLocation, type RoadshowRankingLocation, type RoadshowRecord, type RoadshowSong,
 } from './roadshow';
 import {
-  adjustCloudRoadshowSingCount, adjustCloudSungVote, clearCloudQuizRanking, clearCloudVotes, clearCloudRoadshowSingCounts, finishCloudVotes, incrementCloudVote, mapArtistSettingsSyncError, mapSongScoreSyncError, pullArtistSettings, pullCloudFeaturedSongIds, pullCloudRoadshowSingState, pullCloudVoteState,
+  addPracticeCalendarDay, adjustCloudRoadshowSingCount, adjustCloudSungVote, clearCloudQuizRanking, clearCloudVotes, clearCloudRoadshowSingCounts, finishCloudVotes, incrementCloudVote, mapArtistSettingsSyncError, mapSongRecordSyncError, mapSongScoreSyncError, pullArtistSettings, pullCloudFeaturedSongIds, pullCloudRoadshowSingState, pullCloudVoteState,
   pullCloudQuizAssignments, pullPublicPracticeRanking, pullPublicQuizRanking, pullRoadshows, pullSongRecords, pullSongScores, pullPublicSongScores, pushArtistSettings,
   pullCloudAudienceSongIds, pullCloudSongRecordings, updateCloudAudienceSongIds,
   saveCloudFeaturedSongIds, saveCloudQuizAssignments, saveRoadshow, syncSongScoreToCloud, deleteSongScore, type CloudRoadshowSingState,
@@ -60,9 +61,10 @@ import {
 } from './songScores';
 import {
   bestMatchScore, clearBrowserSongRecordSession, clearSongRecordCache, collectPracticeSongIdsByMood, getMatchQuality, loadSongRecordCache, parsePublicPracticeRanking, parseSongRecords, rankPracticeSongsByIds, rankSongsByPracticeMatch, readBrowserSongRecordSession, recoverSongsFromRecords,
-  saveSongRecordCache, SONG_REQUEST_SESSION_EVENT,
-  type PublicPracticeRankingItem, type SongRecord, type SongRecordSession,
+  findPracticeOnDay, localDateKey, saveSongRecordCache, sortSongRecords, SONG_REQUEST_SESSION_EVENT,
+  type PracticeCalendarSource, type PracticeRecord, type PublicPracticeRankingItem, type SongRecord, type SongRecordSession, type UpdateSongRecords,
 } from './songRecords';
+import { watchPracticeStay } from './practiceStay';
 import {
   clearArtistSettingsDraft, createArtistSettingsDraft, createArtistSettingsPayload,
   ensureArtistSettingsRetryDraft, hasCustomArtistSettings, loadArtistSettingsCache, loadArtistSettingsDraft, mergeArtistOrder, mergeSongOrder,
@@ -454,6 +456,17 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
   const [songRecords, setSongRecords] = useState<SongRecord[]>(() => (
     typeof window === 'undefined' ? [] : loadSongRecordCache(window.localStorage, readBrowserSongRecordSession())
   ));
+  const songRecordsRef = useRef(songRecords);
+  const [practiceMode, setPracticeMode] = useState(false);
+  const pendingPracticeDays = useRef(new Map<string, ReturnType<typeof addPracticeCalendarDay>>());
+  const commitSongRecords: UpdateSongRecords = useCallback((update) => {
+    const next = update(songRecordsRef.current);
+    songRecordsRef.current = next;
+    setSongRecords(next);
+    if (songRecordSession) {
+      try { saveSongRecordCache(window.localStorage, songRecordSession.alias, next); } catch {}
+    }
+  }, [songRecordSession]);
   const [songScores, setSongScores] = useState<SongScore[]>(() => (
     typeof window === 'undefined' ? [] : loadSongScoreCache(window.localStorage, readBrowserSongRecordSession()?.alias ?? null)
   ));
@@ -468,7 +481,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
   const [clearingQuizRanking, setClearingQuizRanking] = useState(false);
   const quizRankingMutationBusyRef = useRef(false);
   const quizRankingSyncVersionRef = useRef(0);
-  const [recoveredSongs, setRecoveredSongs] = useState<Song[]>([]);
+  const recoveredSongs = useMemo(() => recoverSongsFromRecords(songRecords, catalog.songs), [songRecords, catalog.songs]);
   const [recordSyncStatus, setRecordSyncStatus] = useState('');
   const [avatarAdjustMode, setAvatarAdjustMode] = useState(false);
   const [artistOrderMode, setArtistOrderMode] = useState(false);
@@ -825,28 +838,68 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
 
   useEffect(() => {
     if (!songRecordSession) {
-      setSongRecords([]);
-      setRecoveredSongs([]);
       setRecordSyncStatus('');
       return;
     }
     let active = true;
-    const cached = loadSongRecordCache(window.localStorage, songRecordSession);
-    setSongRecords(cached);
-    setRecoveredSongs(recoverSongsFromRecords(cached, catalog.songs));
+    const cached = songRecordsRef.current;
     setRecordSyncStatus(cached.length ? '正在同步，当前显示本地记录' : '正在从腾讯云同步');
     pullSongRecords(songRecordSession).then((cloudRecords) => {
       if (!active) return;
       const validRecords = parseSongRecords(cloudRecords);
-      setSongRecords(validRecords);
-      setRecoveredSongs(recoverSongsFromRecords(validRecords, catalog.songs));
-      saveSongRecordCache(window.localStorage, songRecordSession.alias, validRecords);
+      commitSongRecords(current => {
+        if (current === cached) return validRecords;
+        // 拉取开始后，本机可能已经新增、编辑或删除了记录。
+        const beforePull = new Map(cached.map(record => [record.id, record]));
+        const merged = new Map(validRecords.map(record => [record.id, record]));
+        const currentIds = new Set(current.map(record => record.id));
+        for (const id of beforePull.keys()) if (!currentIds.has(id)) merged.delete(id);
+        for (const record of current) if (beforePull.get(record.id) !== record) merged.set(record.id, record);
+        return sortSongRecords([...merged.values()]);
+      });
       setRecordSyncStatus('已同步');
     }).catch(() => {
       if (active) setRecordSyncStatus(cached.length ? '云端暂时未连接，当前记录尚未同步' : '云端暂时未连接');
     });
     return () => { active = false; };
-  }, [songRecordSession, catalog.songs]);
+  }, [songRecordSession, commitSongRecords]);
+
+  const addSongToPracticeCalendar = useCallback(async (song: Song, source: PracticeCalendarSource) => {
+    if (!songRecordSession) return;
+    const now = new Date();
+    const key = JSON.stringify([localDateKey(now), song.id]);
+    const showExisting = (record: PracticeRecord) => {
+      if (source === 'manual') toast.info(record.calendarSource === 'automatic'
+        ? `今天已自动将《${song.title}》加入练习日历`
+        : `《${song.title}》今天已在练习日历中`);
+    };
+    const existing = findPracticeOnDay(songRecordsRef.current, song.id, now);
+    if (existing) { showExisting(existing); return; }
+    const pending = pendingPracticeDays.current.get(key);
+    const request = pending ?? addPracticeCalendarDay(songRecordSession, song, now, source).then(result => {
+      if (readBrowserSongRecordSession()?.alias === songRecordSession.alias) {
+        commitSongRecords(current => sortSongRecords([...current.filter(record => record.id !== result.record.id), result.record]));
+      }
+      return result;
+    }).finally(() => pendingPracticeDays.current.delete(key));
+    if (!pending) pendingPracticeDays.current.set(key, request);
+    try {
+      const result = await request;
+      if (readBrowserSongRecordSession()?.alias !== songRecordSession.alias) return;
+      if (pending || !result.added) showExisting(result.record);
+      else if (source === 'manual') toast.success(`已将《${song.title}》加入练习日历`);
+    } catch (error) {
+      if (readBrowserSongRecordSession()?.alias === songRecordSession.alias) {
+        toast.error(`《${song.title}》未加入练习日历。${mapSongRecordSyncError(error)}`, { id: key });
+      }
+    }
+  }, [songRecordSession, commitSongRecords]);
+
+  const practiceSong = !gameOpen && !inquiriesOpen && !tagDirectoryOpen ? selectedSong : null;
+  useEffect(() => {
+    if (!practiceMode || !songRecordSession || !practiceSong) return;
+    return watchPracticeStay(document, () => { void addSongToPracticeCalendar(practiceSong, 'automatic'); });
+  }, [practiceMode, songRecordSession, practiceSong, addSongToPracticeCalendar]);
 
   useEffect(() => {
     if (!songRecordSession) {
@@ -1183,14 +1236,6 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
     }
     commitSongOrder(sorted);
     showSyncMessage('已按匹配指数重新排序并同步到站内');
-  };
-
-  const commitSongRecords = (next: SongRecord[]) => {
-    setSongRecords(next);
-    if (songRecordSession) {
-      try { saveSongRecordCache(window.localStorage, songRecordSession.alias, next); } catch {}
-      setRecoveredSongs(recoverSongsFromRecords(next, catalog.songs));
-    }
   };
 
   const commitSongScore = (songId: string, next: SongScore | null, alreadySynced = false) => {
@@ -2583,19 +2628,33 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                   <p className="flex items-center gap-2 text-xs font-bold text-slate-500"><UserRound className="h-3.5 w-3.5" />当前账号</p>
                   <p className="mt-2 break-all text-base font-black tracking-tight text-slate-950">{songRecordSession?.alias ?? '游客浏览'}</p>
                 </div>
-                {canManageFeaturedSongs && <div className="border-t border-slate-900/10 py-1.5">
+                {songRecordSession && <div className={`grid border-t border-slate-900/10 p-1.5 ${canManageFeaturedSongs ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                  <button
+                    type="button"
+                    aria-pressed={practiceMode}
+                    onClick={() => {
+                      setPracticeMode(!practiceMode);
+                      setAccountMenuOpen(false);
+                      toast.info(practiceMode ? '练习模式已关闭' : '练习模式已开启，前台停留满 2 分钟会自动记录');
+                    }}
+                    className={`flex min-w-0 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 py-3 text-left text-sm font-bold transition ${practiceMode ? 'bg-orange-100 text-orange-800' : 'text-slate-700 hover:bg-orange-100/80 hover:text-orange-700'}`}
+                  >
+                    <Guitar className={`h-4 w-4 shrink-0 ${practiceMode ? 'text-orange-700' : 'text-amber-600'}`} />练习模式
+                  </button>
+                  {canManageFeaturedSongs && <>
                   <button
                     type="button"
                     onClick={openCardDrawProject}
                     title="打开抽卡网站"
-                    className="flex w-full items-center gap-3 px-5 py-3 text-left text-sm font-bold text-slate-700 transition hover:bg-orange-100/80 hover:text-orange-700"
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-3 text-left text-sm font-bold text-slate-700 transition hover:bg-orange-100/80 hover:text-orange-700"
                   >
                     <Sparkles className="h-4 w-4 text-emerald-600" />抽卡
                   </button>
-                  <button type="button" onClick={() => { setAccountMenuOpen(false); setInquiriesOpen(false); setTagDirectoryOpen(true); window.scrollTo(0, 0); }} className="flex w-full items-center gap-3 px-5 py-3 text-left text-sm font-bold text-slate-700 transition hover:bg-orange-100/80 hover:text-orange-700">
+                  <button type="button" onClick={() => { setAccountMenuOpen(false); setInquiriesOpen(false); setTagDirectoryOpen(true); window.scrollTo(0, 0); }} className="flex items-center gap-2 rounded-lg px-2.5 py-3 text-left text-sm font-bold text-slate-700 transition hover:bg-orange-100/80 hover:text-orange-700">
                     <Tag className="h-4 w-4 text-amber-600" />标签
                   </button>
-                  <button type="button" onClick={() => { setAccountMenuOpen(false); setInquiriesOpen(true); window.scrollTo(0, 0); }} className="flex w-full items-center gap-3 px-5 py-3 text-left text-sm font-bold text-slate-700 transition hover:bg-orange-100/80 hover:text-orange-700"><MessageCircle className="h-4 w-4 text-sky-600" />请教</button>
+                  <button type="button" onClick={() => { setAccountMenuOpen(false); setInquiriesOpen(true); window.scrollTo(0, 0); }} className="flex items-center gap-2 rounded-lg px-2.5 py-3 text-left text-sm font-bold text-slate-700 transition hover:bg-orange-100/80 hover:text-orange-700"><MessageCircle className="h-4 w-4 text-sky-600" />请教</button>
+                  </>}
                 </div>}
                 <div className="border-t border-slate-900/10 py-1.5">
                   {songRecordSession ? <button
@@ -2634,6 +2693,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
             scoreSyncStatus={scoreSyncStatus}
             onQuizLevelChange={(level) => void updateQuizLevel(selectedSong, level)}
             onRecordsChange={commitSongRecords}
+            onAddPracticeDay={() => { void addSongToPracticeCalendar(selectedSong, 'manual'); }}
             onScoreChange={commitSongScore}
             onOpenPrivateSpace={openPrivateSpace}
             onOpenPracticeRanking={() => {

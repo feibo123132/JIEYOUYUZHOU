@@ -9,18 +9,22 @@ export interface RecordingWaveform {
   unavailable?: boolean;
 }
 
-export const playbackDuration = (parts: AudioCut[]) => parts.reduce((duration, part) => duration + (part.end - part.start), 0);
-
-/** Drop the elapsed part of a joined recording, leaving source offsets for playback. */
-export const slicePlayback = (parts: AudioCut[], position: number): AudioCut[] => {
-  let remaining = Math.max(0, position);
-  return parts.flatMap(part => {
-    const duration = part.end - part.start;
-    const offset = remaining;
-    remaining = Math.max(0, remaining - duration);
-    return offset < duration - 1e-8 ? [{ start: part.start + offset, end: part.end }] : [];
-  });
+/** Keep the media element outside dialogs and panels that can be hidden during playback. */
+export const createRecordingAudio = () => {
+  const audio = document.createElement('audio');
+  audio.preload = 'auto';
+  audio.setAttribute('playsinline', 'true');
+  document.body.append(audio);
+  return audio;
 };
+
+export const releaseRecordingAudio = (audio: HTMLAudioElement) => {
+  audio.removeAttribute('src');
+  audio.load();
+  audio.remove();
+};
+
+export const playbackDuration = (parts: AudioCut[]) => parts.reduce((duration, part) => duration + (part.end - part.start), 0);
 
 export const joinedPosition = (parts: AudioCut[], sourceTime: number): number => (
   parts.reduce((position, part) => position + Math.max(0, Math.min(sourceTime, part.end) - part.start), 0)
@@ -36,22 +40,6 @@ export const sourcePlaybackPosition = (parts: AudioCut[], position: number): { t
   }
   const part = parts.at(-1);
   return { time: part?.end ?? 0, part };
-};
-
-/**
- * 媒体元素播放时校正播放头：落在保留段内就继续放，
- * 落在被删掉的段落里就跳到下一段，越过最后一段就算播完。
- * （<audio> 只能顺序播原文件，删除段得靠这个逐帧纠回来。）
- */
-export type PlaybackProbe =
-  | { kind: 'ok' }
-  | { kind: 'seek'; at: number }
-  | { kind: 'end' };
-
-export const probePlayback = (parts: AudioCut[], sourceTime: number): PlaybackProbe => {
-  if (parts.some((part) => sourceTime >= part.start && sourceTime < part.end)) return { kind: 'ok' };
-  const next = parts.find((part) => part.start > sourceTime);
-  return next ? { kind: 'seek', at: next.start } : { kind: 'end' };
 };
 
 export const buildPlaybackPeaks = (buffer: AudioBuffer, parts: AudioCut[], gain: RecordingGain = DEFAULT_RECORDING_GAIN) => {
