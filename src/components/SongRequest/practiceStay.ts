@@ -1,4 +1,5 @@
-const PRACTICE_STAY_MS = 2 * 60 * 1000;
+export const PRACTICE_STAY_MINUTES = 1;
+const PRACTICE_STAY_MS = PRACTICE_STAY_MINUTES * 60 * 1000;
 
 export const watchPracticeStay = (page: Document, onPractice: () => void) => {
   let remaining = PRACTICE_STAY_MS;

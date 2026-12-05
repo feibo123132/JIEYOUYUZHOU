@@ -64,7 +64,7 @@ import {
   findPracticeOnDay, localDateKey, saveSongRecordCache, sortSongRecords, SONG_REQUEST_SESSION_EVENT,
   type PracticeCalendarSource, type PracticeRecord, type PublicPracticeRankingItem, type SongRecord, type SongRecordSession, type UpdateSongRecords,
 } from './songRecords';
-import { watchPracticeStay } from './practiceStay';
+import { PRACTICE_STAY_MINUTES, watchPracticeStay } from './practiceStay';
 import {
   clearArtistSettingsDraft, createArtistSettingsDraft, createArtistSettingsPayload,
   ensureArtistSettingsRetryDraft, hasCustomArtistSettings, loadArtistSettingsCache, loadArtistSettingsDraft, mergeArtistOrder, mergeSongOrder,
@@ -2635,7 +2635,7 @@ const SongRequestStation = ({ onBack, canReturnToUniverse, settingsStorage }: So
                     onClick={() => {
                       setPracticeMode(!practiceMode);
                       setAccountMenuOpen(false);
-                      toast.info(practiceMode ? '练习模式已关闭' : '练习模式已开启，前台停留满 2 分钟会自动记录');
+                      toast.info(practiceMode ? '练习模式已关闭' : `练习模式已开启，前台停留满 ${PRACTICE_STAY_MINUTES} 分钟会自动记录`);
                     }}
                     className={`flex min-w-0 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 py-3 text-left text-sm font-bold transition ${practiceMode ? 'bg-orange-100 text-orange-800' : 'text-slate-700 hover:bg-orange-100/80 hover:text-orange-700'}`}
                   >

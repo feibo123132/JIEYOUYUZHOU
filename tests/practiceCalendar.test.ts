@@ -14,27 +14,27 @@ class MockPage extends EventTarget {
   }
 }
 
-test('同一首歌前台满两分钟才自动记录，锁屏时间不会计入', t => {
+test('同一首歌前台满一分钟才自动记录，锁屏时间不会计入', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const page = new MockPage();
   const add = t.mock.fn();
   const cleanup = watchPracticeStay(page as unknown as Document, add);
   t.after(cleanup);
 
-  t.mock.timers.tick(75_000);
+  t.mock.timers.tick(35_000);
   page.setVisibility('hidden');
   t.mock.timers.tick(240_000);
   assert.equal(add.mock.callCount(), 0);
 
   page.setVisibility('visible');
-  t.mock.timers.tick(44_999);
+  t.mock.timers.tick(24_999);
   assert.equal(add.mock.callCount(), 0);
   t.mock.timers.tick(1);
   assert.equal(add.mock.callCount(), 1);
 
   page.setVisibility('hidden');
   page.setVisibility('visible');
-  t.mock.timers.tick(120_000);
+  t.mock.timers.tick(60_000);
   assert.equal(add.mock.callCount(), 1);
 });
 
@@ -44,11 +44,11 @@ test('关闭练习模式或离开歌曲时取消计时，下一首重新计时',
   const previous = t.mock.fn();
   const next = t.mock.fn();
   const leave = watchPracticeStay(page, previous);
-  t.mock.timers.tick(119_000);
+  t.mock.timers.tick(59_000);
   leave();
   const cleanup = watchPracticeStay(page, next);
   t.after(cleanup);
-  t.mock.timers.tick(119_999);
+  t.mock.timers.tick(59_999);
   assert.equal(previous.mock.callCount(), 0);
   assert.equal(next.mock.callCount(), 0);
   t.mock.timers.tick(1);
