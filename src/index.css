@@ -982,6 +982,18 @@
 .practice-history-scroll::-webkit-scrollbar-track { border-radius:999px; background:rgba(255,255,255,.04); }
 .practice-history-scroll::-webkit-scrollbar-thumb { border-radius:999px; background:rgba(251,146,60,.52); }
 .practice-history-scroll:focus-visible { outline:1px solid rgba(253,186,116,.72); outline-offset:-2px; }
+.roadshow-notebook-scroll {
+  --notebook-scroll-thumb: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--notebook-scroll-thumb) transparent;
+  scrollbar-gutter: stable;
+}
+.roadshow-notebook-scroll:is([data-scrollbar-edge], [data-scrolling]) {
+  --notebook-scroll-thumb: rgba(251, 146, 60, .52);
+}
+.roadshow-notebook-scroll::-webkit-scrollbar { width: 8px; }
+.roadshow-notebook-scroll::-webkit-scrollbar-track { background: transparent; }
+.roadshow-notebook-scroll::-webkit-scrollbar-thumb { border-radius: 999px; background: var(--notebook-scroll-thumb); }
 .practice-month>summary,.practice-week>summary,.practice-day>summary { display:grid; grid-template-columns:1fr auto auto; align-items:center; gap:.55rem; cursor:pointer; padding:.72rem .8rem; list-style:none; }
 .practice-month>summary span { font-family:Georgia,"Noto Serif SC",serif; font-weight:900; }.practice-month summary small { color:rgba(255,255,255,.32); font-size:.64rem; }.practice-month[open]>summary>svg,.practice-week[open]>summary>svg,.practice-day[open]>summary>svg { transform:rotate(180deg); }
 .practice-week { margin:.45rem; }.practice-week>summary { color:rgba(253,186,116,.72); font-size:.75rem; }.practice-day { margin:.38rem; }.practice-day>summary { font-size:.72rem; }

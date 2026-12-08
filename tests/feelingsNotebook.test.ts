@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash, scryptSync } from 'node:crypto'
 import test from 'node:test'
 import { createRequire } from 'node:module'
 import { mergeNotebookPages, searchNotebook, notebookCacheKey } from '../src/components/SongRequest/feelingsNotebook.ts'
@@ -71,10 +72,14 @@ test('共享笔记本按私人档案隔离，保存后与进入哪场路演无�
     },
     now: () => '2026-09-08T00:00:00.000Z',
   })
-  const auth = { alias: 'test', password: 'test-secret' }
-  const other = { alias: 'other', password: 'test-secret' }
-  await handler({ action: 'roadshows:register', ...auth })
-  await handler({ action: 'roadshows:register', ...other })
+  const account = (alias: string, password: string) => {
+    const salt = 'fixture-salt'
+    const id = createHash('sha256').update(alias).digest('hex')
+    workspaces.set(id, { alias, passwordSalt: salt, passwordHash: scryptSync(password, salt, 32).toString('hex') })
+    return { alias, password }
+  }
+  const auth = account('test', 'test-secret')
+  const other = account('other', 'test-secret')
   const pages = [{ id: 'p1', title: '', text: '第一场和第二场都能看到' }]
   assert.equal((await handler({ action: 'feelingsNotebook:save', ...auth, expectedRevision: 0, pages })).ok, true)
   assert.deepEqual((await handler({ action: 'feelingsNotebook:pull', ...auth })).notebook.pages, pages)
