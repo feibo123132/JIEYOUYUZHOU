@@ -32,6 +32,7 @@ export interface DecodedRecordingTrimTarget extends RecordingTrimTarget {
 }
 
 export interface SongRecordingsHandle {
+  mixerSources: () => Array<VocalRecordingSource & { id: string }>;
   upload: (file: File) => Promise<void>;
   openTrimPicker: () => void;
   openTrimTarget: (target: RecordingTrimTarget) => Promise<void>;
@@ -705,6 +706,15 @@ const SongRecordings = forwardRef<SongRecordingsHandle, SongRecordingsProps>(({
 
   useImperativeHandle(ref, () => ({
     upload,
+    mixerSources: () => songRecordings.map(recording => ({
+      id: recording.id,
+      name: recording.title,
+      load: async () => {
+        const clip = await getRecordingClip(recording);
+        if (!clip?.blob.size) throw new Error('录音没有可用的片段');
+        return clip.blob;
+      },
+    })),
     getRecording: id => recordingsRef.current.find(item => item.id === id),
     saveTrim,
     rateRecording,
