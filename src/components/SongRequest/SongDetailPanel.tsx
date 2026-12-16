@@ -486,7 +486,7 @@ const SongDetailPanel = ({
           <div className="min-w-0">
             <p data-journal-eyebrow className="text-[10px] font-black tracking-[.22em] text-orange-200/65">MY SONG JOURNAL</p>
             <div className="flex items-end gap-3">
-              <h1 className="mt-2 font-serif text-4xl font-black tracking-[-.04em] sm:text-6xl">{song.title}</h1>
+              <h1 className="mt-2 font-serif text-4xl font-black tracking-[-.04em] sm:text-[3.5rem]/none">{song.title}</h1>
               <button type="button" aria-label={`查看${song.title}的歌曲标签`} title="歌曲标签" onClick={() => setTagsOpen(true)} className="mb-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full border border-orange-200/20 bg-orange-300/5 text-orange-200/65 transition hover:bg-orange-300/15 hover:text-orange-100"><Tag className="h-4 w-4" /></button>
             </div>
             {tagsOpen && <ArtistTagsDialog key={song.id} artist={song.title} songId={song.id} session={session} onClose={() => setTagsOpen(false)} />}
